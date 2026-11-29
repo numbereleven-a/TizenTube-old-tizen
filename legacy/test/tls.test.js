@@ -12,7 +12,8 @@ function setup(mode = 'auto', options = { extendedDiagnostics: true }) {
     const storage = { value: JSON.stringify({ tlsMode: mode, extendedDiagnostics: diagnosticSetting, collectProblemCDNs: options.collectProblemCDNs }),
         getItem(key) { return key === 'ytaf-configuration' ? this.value : this.cdnValue || null; },
         setItem(key, value) { if (key === 'ytaf-configuration') this.value = value; else this.cdnValue = value; } };
-    const container = { addEventListener(type, callback) { listeners[type] = callback; }, appendChild() {} };
+    let module;
+    const container = { addEventListener(type, callback) { listeners[type] = callback; }, appendChild(embed) { module = embed; }, removeChild() {} };
     const win = { LegacyCDNJournal: require('../web/cdn-journal'), ArrayBuffer, Uint8Array: options.Uint8Array || Uint8Array, navigator: { userAgent: 'Synthetic test' },
         localStorage: storage, addEventListener(type, fn) { if (options.windowListeners) options.windowListeners[type] = fn; },
         document: { createElement(type) {
@@ -26,15 +27,65 @@ function setup(mode = 'auto', options = { extendedDiagnostics: true }) {
     const log = Logger.create(100);
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../web/tls-transport.js'), 'utf8'), { window: win, Date: options.Date || Date, setTimeout(callback, ms) {
         if (options.timerSchedules) options.timerSchedules.push(ms);
+        if (ms === 30000 && options.startupDeadline) options.startupDeadline(callback);
         const t = setTimeout(() => { timers.delete(t); callback(); }, ms); timers.add(t); return t;
     }, clearTimeout(t) { clearTimeout(t); timers.delete(t); } });
     const transport = win.LegacyTLS.create(container, log);
     transport.install(win);
     function message(value) { listeners.message({ data: value }); }
-    message({ type: 'ready', ok: true });
-    return { win, transport, sent, log, message, close() { for (const t of timers) clearTimeout(t); } };
+    if (!options.startupDeadline) message({ type: 'ready', ok: true });
+    return { win, transport, sent, log, message, get module() { return module; }, emit(type, event) { listeners[type](event); },
+        close() { for (const t of timers) clearTimeout(t); } };
 }
 
+test('Late NaCl readiness recovers startup and Restart recreates a crashed module', () => {
+    let deadline;
+    const env = setup('auto', { startupDeadline: fn => { deadline = fn; } });
+    try {
+        const original = env.module;
+        const ready = { type: 'ready', ok: true };
+        deadline();
+        assert.equal(env.transport.summary().failed, true);
+        env.emit('message', { target: original, data: ready });
+        assert.equal(env.transport.summary().failed, false);
+        env.emit('crash', { target: original });
+        env.emit('message', { target: original, data: ready });
+        assert.equal(env.transport.summary().failed, true);
+        env.transport.restartFailedModule();
+        assert.notEqual(env.module, original);
+        const xhr = new env.win.XMLHttpRequest();
+        xhr.open('GET', 'https://www.youtube.com/tv'); xhr.send();
+        env.emit('message', { target: original, data: ready });
+        assert.equal(env.sent.length, 0);
+        env.emit('message', { target: env.module, data: ready });
+        assert.equal(env.sent[0].type, 'request');
+    } finally { env.close(); }
+});
+
+test('Upload preparation failure clears the request and a timed-out Blob response stays null', () => {
+    const env = setup();
+    try {
+        const xhr = new env.win.XMLHttpRequest(), events = [];
+        for (const type of ['loadstart', 'error', 'timeout', 'loadend']) xhr.addEventListener(type, () => events.push(type));
+        xhr.open('POST', 'https://www.youtube.com/test');
+        const data = new Uint8Array([1]);
+        data.buffer.slice = () => { throw new RangeError('Synthetic allocation failure'); };
+        xhr.send(data);
+        assert.deepEqual(events, ['loadstart', 'error', 'loadend']);
+        assert.equal(xhr.readyState, 4);
+        assert.equal(env.win.__legacyXHRMemory().pendingRequests, 0);
+        assert.equal(env.sent.length, 0);
+        xhr.open('GET', 'https://www.youtube.com/test'); xhr.responseType = 'blob'; xhr.send();
+        env.win.Blob = Blob;
+        env.message({ type: 'error', id: env.sent[0].id, error: 'timeout' });
+        assert.equal(xhr.response, null);
+        xhr.open('GET', 'https://www.youtube.com/test'); xhr.send();
+        const id = env.sent.at(-1).id;
+        env.message({ type: 'headers', id, status: 204, headers: '' });
+        env.message({ type: 'done', id });
+        assert.equal(xhr.response.size, 0);
+    } finally { env.close(); }
+});
 test('Binary assembly failure releases buffers and reports an XHR error', () => {
     function LimitedBytes(value) {
         if (typeof value === 'number') throw new RangeError('Synthetic allocation failure');

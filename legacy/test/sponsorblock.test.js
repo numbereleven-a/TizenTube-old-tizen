@@ -39,6 +39,35 @@ test('SponsorBlock bounds availability checking without additional requests', as
     }
 });
 
+test('SponsorBlock moves existing markers onto a replaced progress bar', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../../mods/features/sponsorblock.js'), 'utf8');
+    const makeNode = () => ({
+        style: { setProperty() {} }, classList: { add() {}, contains: () => true },
+        getBoundingClientRect: () => ({ top: 5 }),
+        appendChild(child) { child.parentNode = this; }
+    });
+    let progressBar = makeNode(), changed;
+    const body = { contains: node => node === progressBar };
+    const Handler = vm.runInNewContext(source.slice(source.indexOf('class SponsorBlockHandler'), source.indexOf('// When this global')) + '\nSponsorBlockHandler;', {
+        document: { body, createElement: makeNode, querySelector: selector =>
+            selector === 'ytlr-redux-connect-ytlr-progress-bar' || selector.includes('"slider"') ? progressBar : null },
+        MutationObserver: class { constructor(fn) { changed = fn; } observe() {} },
+        console: { info() {} }, barTypes: {}
+    });
+    const handler = new Handler('synthetic');
+    handler.video = { duration: 100 };
+    handler.segments = [{ category: 'sponsor', segment: [10, 20] }];
+    handler.buildOverlay();
+    const overlay = handler.segmentsoverlay;
+    assert.equal(overlay.parentNode, progressBar);
+    progressBar = null;
+    changed([{ target: body }]);
+    progressBar = makeNode();
+    changed([{ target: body }]);
+    assert.equal(handler.segmentsoverlay, overlay);
+    assert.equal(overlay.parentNode, progressBar);
+});
+
 test('SponsorBlock cancels an unfinished segment request when leaving the video', async () => {
     const source = fs.readFileSync(path.join(__dirname, '../../mods/features/sponsorblock.js'), 'utf8');
     let request, aborted = 0;

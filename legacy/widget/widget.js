@@ -65,6 +65,7 @@
     function connect(selectedMode) {
         mode = selectedMode || mode;
         menu();
+        tlsTransport.restartFailedModule();
         options.style.display = 'none';
         log.record('page.loading', mode);
         status.textContent = 'Connecting to YouTube…';

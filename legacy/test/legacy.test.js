@@ -562,7 +562,7 @@ test('widget starts with mods and keeps baseline playback in diagnostics', () =>
     XHR.prototype.abort = function () { this.aborted = true; };
     const context = {
         window: {}, location: { href: 'file:///index.html' }, XMLHttpRequest: XHR, LegacyLogger: Logger,
-        LegacyTLS: { create: () => ({ install() {} }) },
+        LegacyTLS: { create: () => ({ install() {}, restartFailedModule() {} }) },
         document: { getElementById: id => elements[id], addEventListener() {} },
         setTimeout: (callback, delay) => { if (delay === 0) navigation = callback; if (delay === 35000) bootTimers.set(1, callback); return 1; },
         clearTimeout(id) { bootTimers.delete(id); }
@@ -628,8 +628,6 @@ test('SponsorBlock initializes in a local document and treats missing segments a
     const timers = [];
     const seeks = [];
     const player = { seekTo: (target, allowSeekAhead) => seeks.push([target, allowSeekAhead]) };
-    const intervals = [];
-    let mutations;
     function element() {
         return {
             style: { values: {}, setProperty(key, value) { this.values[key] = value; } },
@@ -654,8 +652,7 @@ test('SponsorBlock initializes in a local document and treats missing segments a
         location, URL, t: key => key, sha256: () => '1234', showToast() {}, configChangeEmitter:{addEventListener(){}},
         configRead: key => key === 'sponsorBlockManualSkips' ? [] : true,
         console: { info() {}, warn() {} }, setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout() {},
-        setInterval: fn => { intervals.push(fn); return intervals.length; }, clearInterval() {},
-        MutationObserver: function (fn) { mutations = fn; this.observe = () => {}; this.disconnect = () => {}; },
+        MutationObserver: function () { this.observe = () => {}; this.disconnect = () => {}; },
         XMLHttpRequest: function () {
             this.open = (method, url) => { requests.push(url); };
             this.send = () => {
@@ -670,9 +667,7 @@ test('SponsorBlock initializes in a local document and treats missing segments a
     assert.equal(requests.length, 1);
     assert.equal(context.window.sponsorblock.segments.length, 1);
     assert.equal(context.window.sponsorblock.video, video);
-    intervals[0]();
     const overlay = context.window.sponsorblock.segmentsoverlay;
-    mutations([{ removedNodes: [] }]);
     assert.notEqual(overlay.style.values.display, 'none');
     assert.ok(container.children.includes(overlay));
     context.window.sponsorblock.scheduleSkip();
@@ -782,7 +777,12 @@ test('loading feedback follows media events and visible spinners', () => {
     assert.equal(statuses.at(-1), 'Loading video…');
     fire('waiting');
     assert.equal(statuses.at(-1), 'Buffering…');
+    video.paused = true;
+    ticks[0]();
+    assert.equal(statuses.at(-1), '');
     fire('seeking');
+    assert.equal(statuses.at(-1), 'Seeking…');
+    ticks[0]();
     assert.equal(statuses.at(-1), 'Seeking…');
     fire('seeked');
     assert.equal(statuses.at(-1), '');

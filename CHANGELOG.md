@@ -1,5 +1,21 @@
 # Changelog
 
+## v2.5.1
+
+### Startup
+
+- Fixed startup recovery when the NaCl transport initializes late. The **Restart TizenTube** button now recreates the transport after a failure.
+
+### Playback
+
+- Cleared stale buffering feedback when playback is paused.
+- Kept SponsorBlock markers visible when YouTube replaces the progress bar.
+
+### Network
+
+- Released pending XHRs and reported an error when request body preparation fails.
+- Returned `null` for Blob responses after network errors or timeouts.
+
 ## v2.5.0
 
 ### Playback and memory

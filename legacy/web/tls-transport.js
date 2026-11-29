@@ -79,7 +79,7 @@
         return result;
     }
     function create(container, log, changed) {
-        var module, ready = false, failed = false, sequence = 0, active = 0, requests = {}, queue = [], mode = 'auto';
+        var module, startTimer, crashed = false, ready = false, failed = false, sequence = 0, active = 0, requests = {}, queue = [], mode = 'auto';
         var mediaActive = 0, otherActive = 0, backgroundActive = 0, pumpTimer = null;
         var stats = { api: {}, video: {}, errors: 0, completed: 0, bytes: 0 }, extendedDiagnostics = false, collectProblemCDNs = false;
         var last = { api: 'unknown', video: 'unknown' }, diagnostics = [], logDiagnosticReply = false, mediaKey = '', media = { video: 'unknown', audio: 'unknown' }, ciphers = { api: 'unknown', video: 'unknown', audio: 'unknown' }, lastNotice = '';
@@ -215,13 +215,21 @@
             else pump();
             return r;
         }
-        function moduleFailure() {
+        function moduleFailure(terminal) {
+            crashed = crashed || terminal;
+            clearTimeout(startTimer);
             if (failed) return;
             failed = true; ready = false; log.record('tls.module-error', 'NaCl transport unavailable');
-            Object.keys(requests).forEach(function (id) { var r = requests[id]; trace(r, 'net.end', 'reason=module-unavailable'); remove(r); if (r.callback) r.callback({ type: 'error', error: 'NaCl transport unavailable' }); });
+            Object.keys(requests).forEach(function (id) {
+                var r = requests[id];
+                if (!r) return;
+                trace(r, 'net.end', 'reason=module-unavailable'); remove(r);
+                if (r.callback) r.callback({ type: 'error', error: 'NaCl transport unavailable' });
+            });
             notify();
         }
         container.addEventListener('message', function (event) {
+            if (event.target && event.target !== module) return;
             var m = event.data;
             if (!m || typeof m !== 'object') return;
             if (m.type === 'diagnostics') {
@@ -238,8 +246,10 @@
                 return;
             }
             if (m.type === 'ready') {
-                ready = !!m.ok;
-                if (!ready) { log.record('tls.module-init', 'code=' + m.code); moduleFailure(); return; }
+                if (crashed) return;
+                if (!m.ok) { log.record('tls.module-init', 'code=' + m.code); moduleFailure(true); return; }
+                clearTimeout(startTimer);
+                failed = false; ready = true;
                 log.record('tls.ready', 'Mbed TLS 3.6.7; certificate and hostname verification required'); pump(); return;
             }
             var r = requests[m.id];
@@ -313,13 +323,24 @@
             }
             r.callback(m);
         }, true);
-        container.addEventListener('error', moduleFailure, true);
-        container.addEventListener('crash', moduleFailure, true);
-        module = root.document.createElement('embed'); module.type = 'application/x-nacl'; module.src = 'tls-client.nmf';
-        module.width = 1; module.height = 1; container.appendChild(module);
-        var startTimer = setTimeout(function () { if (!ready) moduleFailure(); }, 30000);
-        container.addEventListener('load', function () { if (ready) clearTimeout(startTimer); }, true);
+        function onModuleFailure(event) {
+            if (event.target === module) moduleFailure(true);
+        }
+        container.addEventListener('error', onModuleFailure, true);
+        container.addEventListener('crash', onModuleFailure, true);
+        function startModule() {
+            var previous = module;
+            failed = crashed = ready = false;
+            diagnostics = []; logDiagnosticReply = false;
+            module = root.document.createElement('embed'); module.type = 'application/x-nacl'; module.src = 'tls-client.nmf';
+            module.width = 1; module.height = 1;
+            if (previous) container.removeChild(previous);
+            startTimer = setTimeout(function () { if (!ready) moduleFailure(false); }, 30000);
+            container.appendChild(module);
+            notify();
+        }
         var api = { request: request, abort: abort, summary: summary, problemCDNs: journal,
+            restartFailedModule: function () { if (failed) startModule(); },
             setCDNCollection: function (value) {
                 collectProblemCDNs = value === true;
                 journal.resetCandidates(); notify();
@@ -343,6 +364,7 @@
             inspect: function (recordReply) { if (!extendedDiagnostics) return []; if (recordReply) logDiagnosticReply = true; module.postMessage({ type: 'inspect' }); return diagnostics; },
             install: function (win) { install(win, api); }
         };
+        startModule();
         return api;
     }
     function install(win, transport) {
@@ -468,7 +490,10 @@
             if (this._generation !== generation || !this._sent) return;
             if (this.timeout > 0) this._timer = setTimeout(function () { if (self._generation === generation && self._sent) fail(self, 'timeout'); }, this.timeout);
             if (value !== undefined && value !== null && typeof value === 'string' && !this._headers['content-type']) this._headers['content-type'] = 'text/plain;charset=UTF-8';
-            bytes(win, this._method === 'GET' || this._method === 'HEAD' ? null : value, function (body) {
+            var requestBody;
+            var preparing = true;
+            function sendBody(body) {
+                if (preparing) { requestBody = body; return; }
                 if (!self._sent || self._generation !== generation) return;
                 if (!body) { fail(self, 'error'); return; }
                 self._request = transport.request(self._method, self._target, self._headers, body, function (m) {
@@ -538,7 +563,15 @@
                 }, playbackGuard());
                 self.upload._event('loadstart'); self.upload._event('progress', body.byteLength, body.byteLength);
                 self.upload._event('load'); self.upload._event('loadend');
-            });
+            }
+            try {
+                bytes(win, this._method === 'GET' || this._method === 'HEAD' ? null : value, sendBody);
+            } catch (_) {
+                if (this._sent && this._generation === generation) fail(this, 'error');
+                return;
+            }
+            preparing = false;
+            if (requestBody !== undefined) sendBody(requestBody);
         };
         function decoded(xhr, final) {
             if (xhr._textFinal) return xhr._text;
@@ -562,7 +595,7 @@
             responseURL: function () { return this._url; }, responseText: function () { return responseText(this); }, responseXML: function () { return responseXML(this); },
             response: function () {
                 if (!this.responseType || this.responseType === 'text') return responseText(this);
-                if (this._state !== 4) return null;
+                if (this._state !== 4 || !this._status) return null;
                 if (this.responseType === 'arraybuffer') return this._body;
                 if (this.responseType === 'blob') return new win.Blob([this._body], { type: this._mime || this._responseHeaders['content-type'] || '' });
                 if (this.responseType === 'document') return responseXML(this);

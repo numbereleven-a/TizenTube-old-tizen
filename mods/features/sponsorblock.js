@@ -65,7 +65,7 @@ class SponsorBlockHandler {
   nextSkipSegment = null;
   nextSkipRate = 0;
   nextSkipAt = 0;
-  sliderInterval = null;
+  slider = null;
   buildOverlayTimeout = null;
   positionOverlayHandler = null;
 
@@ -303,34 +303,23 @@ class SponsorBlockHandler {
       this.segmentsoverlay.appendChild(elm);
     });
 
-    this.observer = new MutationObserver((mutations) => {
-      mutations.forEach((m) => {
-        if (m.removedNodes) {
-          for (const node of m.removedNodes) {
-            if (node === this.segmentsoverlay) {
-              console.info('bringing back segments overlay');
-              this.slider.appendChild(this.segmentsoverlay);
-            }
-          }
-        }
-
-      });
-      this.positionOverlay();
-    });
-
-    this.sliderInterval = setInterval(() => {
-      this.slider = document.querySelector('ytlr-redux-connect-ytlr-progress-bar');
-      if (this.slider) {
-        clearInterval(this.sliderInterval);
-        this.sliderInterval = null;
-        this.observer.observe(this.slider, {
-          childList: true,
-          subtree: true
-        });
-        this.slider.appendChild(this.segmentsoverlay);
+    this.observer = new MutationObserver(mutations => {
+      const slider = this.slider;
+      if (!slider || !document.body.contains(slider) || this.segmentsoverlay.parentNode !== slider) {
+        this.mountOverlay();
+      } else if (mutations.some(mutation => slider.contains(mutation.target))) {
         this.positionOverlay();
       }
-    }, 500);
+    });
+    this.observer.observe(document.body, { childList: true, subtree: true });
+    this.mountOverlay();
+  }
+
+  mountOverlay() {
+    this.slider = document.querySelector('ytlr-redux-connect-ytlr-progress-bar');
+    if (!this.slider) return;
+    this.slider.appendChild(this.segmentsoverlay);
+    this.positionOverlay();
   }
 
   positionOverlay() {
@@ -519,11 +508,6 @@ class SponsorBlockHandler {
       this.attachVideoTimeout = null;
     }
 
-    if (this.sliderInterval) {
-      clearInterval(this.sliderInterval);
-      this.sliderInterval = null;
-    }
-
     if (this.observer) {
       this.observer.disconnect();
       this.observer = null;
@@ -533,6 +517,7 @@ class SponsorBlockHandler {
       this.segmentsoverlay.remove();
       this.segmentsoverlay = null;
     }
+    this.slider = null;
 
     if (this.video) {
       ['play', 'pause', 'playing', 'waiting', 'seeking', 'seeked', 'ratechange', 'timeupdate'].forEach(type => {
