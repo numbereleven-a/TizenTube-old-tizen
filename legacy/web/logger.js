@@ -7,7 +7,10 @@
             .replace(/[A-Za-z]:[\\/][^\s"'<>]+|\/(?:home|Users|tmp|opt)\/[^\s"'<>]+/g, '[path]')
             .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]')
             .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[address]')
-            .replace(/[A-Za-z0-9_+\/=.-]{40,}/g, '[redacted]')
+            .replace(/[A-Za-z0-9_+\/=.-]{40,}/g, function (match) {
+                var value = match.replace(/^(?:cipher|host)=/i, '');
+                return /^TLS(?:1[-_]\d)?[-_A-Z0-9]+$/.test(value) || /^(?:[a-z0-9-]+\.)+googlevideo\.com$/i.test(value) ? match : '[redacted]';
+            })
             .replace(/[\r\n\t]/g, ' ').slice(0, 400);
     }
     function create(limit, onRecord) {

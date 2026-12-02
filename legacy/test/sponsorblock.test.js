@@ -259,6 +259,7 @@ test('Manual SponsorBlock prompt uses late segments and ignores keys after leavi
     handler.segments = [{ category: 'intro', segment: [10, 30] }];
     handler.updateManualSkip();
     assert.equal(button.style.display, 'block');
+    assert.equal(button.textContent, 'settings.options.sponsorblock.manualKey: sponsorblock.toasts.skip');
     const event = { keyCode: 405, preventDefault() {}, stopImmediatePropagation() {} };
     keyHandler(event); assert.deepEqual(seeks, [30]);
     handler.destroy(); keyHandler(event);

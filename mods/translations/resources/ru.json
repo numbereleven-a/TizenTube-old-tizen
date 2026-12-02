@@ -51,7 +51,7 @@
             },
             "adBlock": "Блокировка рекламы",
             "sponsorblock": {
-    "manualKey": "Жёлтая кнопка или 3",
+                "manualKey": "Жёлтая / 3",
                 "title": "Настройки SponsorBlock",
                 "options": {
                     "enableSB": "Включить SponsorBlock",
@@ -308,7 +308,7 @@
         "toasts": {
             "skipping": "Пропускаем: {{segment}}",
             "notSkipping": "Пропуск отменён: {{segment}} (попыток: {{count}})",
-            "skip": "Пропустить: {{segment}}",
+            "skip": "Пропустить {{segment}}",
             "skipToHighlight": "Перейти к ключевому моменту"
         }
     },

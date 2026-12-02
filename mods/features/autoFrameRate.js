@@ -39,4 +39,6 @@ function attachToVideoPlayer() {
     });
 }
 
-attachToVideoPlayer();
+if (window.h5vcc && window.h5vcc.tizentube && window.h5vcc.tizentube.SetFrameRate) {
+    attachToVideoPlayer();
+}

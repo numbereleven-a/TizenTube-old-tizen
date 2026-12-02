@@ -4,11 +4,18 @@ import resolveCommand from "../resolveCommand.js";
 
 window.isPipPlaying = false;
 let PlayerService = null;
+let pipLoadAttempts = 0;
 
 function pipLoad() {
-    const mappings = Object.values(window._yttv).find(a => a && a.mappings);
-    PlayerService = mappings.get('PlayerService');
-    const PlaybackPreviewService = mappings.get('PlaybackPreviewService');
+    if (PlayerService || ++pipLoadAttempts > 40) return;
+    const mappings = window._yttv && Object.values(window._yttv).find(a => a && a.mappings);
+    const playerService = mappings && mappings.get('PlayerService');
+    const PlaybackPreviewService = mappings && mappings.get('PlaybackPreviewService');
+    if (!playerService || !PlaybackPreviewService) {
+        setTimeout(pipLoad, 250);
+        return;
+    }
+    PlayerService = playerService;
     const PlaybackPreviewServiceStart = PlaybackPreviewService.start;
     const PlaybackPreviewServiceStop = PlaybackPreviewService.stop;
 
@@ -29,12 +36,12 @@ if (document.readyState === 'complete') {
 } else window.addEventListener('load', pipLoad);
 
 function enablePip() {
-    if (!PlayerService) return;
-    const timestamp = Math.floor(document.querySelector('video').currentTime);
+    if (!PlayerService) pipLoad();
     const videoElement = document.querySelector('video');
-
     const ytlrPlayer = document.querySelector('ytlr-player');
     const ytlrPlayerContainer = document.querySelector('ytlr-player-container');
+    if (!PlayerService || !videoElement || !ytlrPlayer || !ytlrPlayerContainer) return;
+    const timestamp = Math.floor(videoElement.currentTime);
 
     const observer = new MutationObserver((mutations) => {
         mutations.forEach((mutation) => {
@@ -67,8 +74,10 @@ function enablePip() {
                     observer.disconnect();
 
                     setTimeout(() => {
-                        PlayerService.loadedPlaybackConfig.watchEndpoint.startTimeSeconds = timestamp;
-                        PlayerService.loadVideo(PlayerService.loadedPlaybackConfig);
+                        const config = PlayerService?.loadedPlaybackConfig;
+                        if (!config?.watchEndpoint) { window.isPipPlaying = false; return; }
+                        config.watchEndpoint.startTimeSeconds = timestamp;
+                        PlayerService.loadVideo(config);
                     }, 1000);
                 }
             }
@@ -87,8 +96,15 @@ function enablePip() {
 }
 
 function pipToFullscreen() {
-    const { clickTrackingParams, commandMetadata, watchEndpoint } = PlayerService.loadedPlaybackConfig;
-    watchEndpoint.startTimeSeconds = Math.floor(document.querySelector('video').currentTime);
+    const config = PlayerService?.loadedPlaybackConfig;
+    const video = document.querySelector('video');
+    if (!config?.watchEndpoint) {
+        window.isPipPlaying = false;
+        observerPipEnter.disconnect();
+        return;
+    }
+    const { clickTrackingParams, commandMetadata, watchEndpoint } = config;
+    if (video && Number.isFinite(video.currentTime)) watchEndpoint.startTimeSeconds = Math.floor(video.currentTime);
     const command = {
         clickTrackingParams,
         commandMetadata,
@@ -117,8 +133,8 @@ const observerPipEnter = new MutationObserver(() => {
         const pipButtonExists = document.querySelector('#tt-pip-button');
         if (!pipButtonExists) {
             const voiceButton = searchBar.querySelector('ytlr-search-voice');
-            if (voiceButton) {
-                const iconClassNames = Object.values(window._yttv).find(a => a instanceof Map && a.has("CLEAR_COOKIES"));
+            const iconClassNames = window._yttv && Object.values(window._yttv).find(a => a instanceof Map && a.has("CLEAR_COOKIES"));
+            if (voiceButton && iconClassNames && voiceButton.children[0]?.children[0]) {
                 const iconClassToBeRemoved = iconClassNames.get('MICROPHONE_ON');
                 const iconClearCookiesClass = iconClassNames.get('CLEAR_COOKIES');
                 const pipButton = document.createElement('ytlr-search-voice');

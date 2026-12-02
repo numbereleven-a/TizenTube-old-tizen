@@ -62,7 +62,8 @@
             if (video && /^https?:/i.test(video.currentSrc || '') && parent.__legacyTLS) parent.__legacyTLS.system('video');
             var text = mediaStatus;
             var playing = video && !video.paused && !video.seeking && video.readyState >= 3;
-            if (video && (playing || video.paused) && mediaStatus === 'Buffering…') { mediaStatus = ''; text = ''; }
+            if (video && ((playing && (mediaStatus === 'Buffering…' || mediaStatus === 'Loading video…' || mediaStatus === 'Seeking…')) ||
+                (video.paused && mediaStatus === 'Buffering…'))) { mediaStatus = ''; text = ''; }
             if (!text && !playing) {
                 var spinners = document.querySelectorAll('yt-spinner');
                 for (var i = 0; i < spinners.length; i++) {

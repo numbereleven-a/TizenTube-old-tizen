@@ -2,14 +2,18 @@ import { configChangeEmitter, configRead } from '../config.js';
 
 configChangeEmitter.addEventListener('configChange', (event) => {
     const { key, value } = event.detail;
-    if (key === 'enableWhoIsWatchingMenu') {
-        disableWhosWatching(value);
+    if (key === 'enableWhoIsWatchingMenu' || key === 'permanentlyEnableWhoIsWatchingMenu') {
+        disableWhosWatching(key === 'enableWhoIsWatchingMenu' ? value : configRead('enableWhoIsWatchingMenu'));
     }
 });
 
-let interval;
+let interval = null;
 
 function disableWhosWatching(value) {
+    if (interval) {
+        clearInterval(interval);
+        interval = null;
+    }
     let LeanbackRecurringActions;
     try {
         const storedActions = localStorage['yt.leanback.default::recurring_actions'];
@@ -21,6 +25,11 @@ function disableWhosWatching(value) {
     if (!LeanbackRecurringActions || !LeanbackRecurringActions.data || !LeanbackRecurringActions.data.data) return;
     const shouldPermanentlyEnable = configRead('permanentlyEnableWhoIsWatchingMenu');
     const date = new Date();
+    function saveActions() {
+        try {
+            localStorage['yt.leanback.default::recurring_actions'] = JSON.stringify(LeanbackRecurringActions);
+        } catch (_) {}
+    }
     if (!value) {
         // Setting it after 7 days should be enough, as it'll get executed every time the app launches.
         date.setDate(date.getDate() + 7);
@@ -30,7 +39,7 @@ function disableWhosWatching(value) {
             (LeanbackRecurringActions.data.data.whos_watching_fullscreen_zero_accounts.lastFired = date.getTime());
         LeanbackRecurringActions.data.data["startup-screen-signed-out-welcome-back"] && 
             (LeanbackRecurringActions.data.data["startup-screen-signed-out-welcome-back"].lastFired = date.getTime());
-        localStorage['yt.leanback.default::recurring_actions'] = JSON.stringify(LeanbackRecurringActions);
+        saveActions();
     } else {
         // Do nothing if the last fired action is less than 2 hours ago.
         if (date.getTime() - LeanbackRecurringActions.data.data["startup-screen-account-selector-with-guest"]?.lastFired > 0 && date.getTime() - LeanbackRecurringActions.data.data["startup-screen-account-selector-with-guest"]?.lastFired < 2 * 60 * 60 * 1000
@@ -44,14 +53,14 @@ function disableWhosWatching(value) {
             (LeanbackRecurringActions.data.data.whos_watching_fullscreen_zero_accounts.lastFired = date.getTime());
             LeanbackRecurringActions.data.data["startup-screen-signed-out-welcome-back"] &&
                 (LeanbackRecurringActions.data.data["startup-screen-signed-out-welcome-back"].lastFired = date.getTime());
-            localStorage['yt.leanback.default::recurring_actions'] = JSON.stringify(LeanbackRecurringActions);
+            saveActions();
         }
         setActions();
         if (shouldPermanentlyEnable) {
             date.setDate(date.getDate() - 7);
             setActions();
             interval = setInterval(setActions, 60 * 1000);
-        } else if (interval) clearInterval(interval);
+        }
     }
 }
 

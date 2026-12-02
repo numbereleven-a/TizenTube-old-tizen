@@ -20,9 +20,10 @@
     var feedbackText = document.getElementById('feedback-text');
     var spinner = document.getElementById('busy-spinner');
     function showFeedback(text, spinning) {
-        if (feedbackText.textContent === text) return;
+        var spinnerDisplay = spinning === false ? 'none' : 'block';
+        if (feedbackText.textContent === text && spinner.style.display === spinnerDisplay) return;
         feedbackText.textContent = text;
-        spinner.style.display = spinning === false ? 'none' : 'block';
+        spinner.style.display = spinnerDisplay;
         feedback.style.display = text ? 'block' : 'none';
     }
     window.__legacyStatus = function (text, frame, spinning) {

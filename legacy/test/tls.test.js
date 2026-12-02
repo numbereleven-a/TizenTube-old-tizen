@@ -673,3 +673,13 @@ test('Branding stays below history and SponsorBlock and uses one background slot
         assert.equal(env.transport.summary().active, 5); assert.equal(env.transport.summary().queued, 9);
     } finally { env.close(); }
 });
+
+test('setDiagnostics and inspect ignore unavailable NaCl module without throwing', () => {
+    const env = setup();
+    try {
+        env.message({ type: 'ready', ok: false, code: -1 });
+        env.module.postMessage = undefined;
+        assert.doesNotThrow(() => env.transport.setDiagnostics(true));
+        assert.deepEqual(Array.from(env.transport.inspect(true)), []);
+    } finally { env.close(); }
+});

@@ -897,3 +897,73 @@ test('numeric seeking uses the legacy player once per key press', () => {
     handler({ type: 'keydown', keyCode: 51 });
     assert.equal(video.currentTime, 30);
 });
+
+test('config preserves launchToOnStartup string and rejects invalid types', () => {
+    const source = fs.readFileSync(path.resolve(__dirname, '../../mods/config.js'), 'utf8')
+        .replace(/export\s+function\s+/g, 'function ')
+        .replace(/export\s+const\s+/g, 'const ');
+    const saved = JSON.stringify({ browseEndpoint: { browseId: 'FEsubscriptions' } });
+    const storage = { 'ytaf-configuration': JSON.stringify({ launchToOnStartup: saved }) };
+    const ctx = { window: { localStorage: storage }, console: { warn() {}, info() {} }, setTimeout() {}, CustomEvent: function (t, i) { this.type = t; this.detail = i && i.detail; } };
+    vm.runInNewContext(source + '\nwindow.__read = configRead;', ctx);
+    assert.equal(ctx.window.__read('launchToOnStartup'), saved);
+    storage['ytaf-configuration'] = JSON.stringify({ launchToOnStartup: 123 });
+    const ctxBad = { window: { localStorage: storage }, console: { warn() {}, info() {} }, setTimeout() {}, CustomEvent: function (t, i) { this.type = t; this.detail = i && i.detail; } };
+    vm.runInNewContext(source + '\nwindow.__read = configRead;', ctxBad);
+    assert.equal(ctxBad.window.__read('launchToOnStartup'), null);
+});
+
+test('logger preserves long TLS ciphers and googlevideo hosts while redacting secrets', () => {
+    const cipher = 'TLS-ECDHE-ECDSA-WITH-CHACHA20-POLY1305-SHA256';
+    const host = 'rr12---sn-abcd1234-efgh5678.googlevideo.com';
+    const secret = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/==secret';
+    const cleaned = Logger.clean('cipher=' + cipher + '; host=' + host + '; val: ' + secret);
+    assert.ok(cleaned.includes('cipher=' + cipher));
+    assert.ok(cleaned.includes('host=' + host));
+    assert.equal(cleaned.includes(secret), false);
+    assert.ok(cleaned.includes('val: [redacted]'));
+});
+
+test('screen off wake restores prior display values without unhiding hidden elements', () => {
+    const source = fs.readFileSync(path.resolve(__dirname, '../../mods/ui/ui.js'), 'utf8');
+    const start = source.indexOf('var eventHandler = ') + 'var eventHandler = '.length;
+    const callback = require('acorn').parseExpressionAt(source, start, { ecmaVersion: 'latest' });
+    function makeEl(initialDisplay, priority = '') {
+        let display = initialDisplay, prio = priority;
+        return {
+            tagName: 'DIV',
+            style: {
+                getPropertyValue: p => p === 'display' ? display : '',
+                getPropertyPriority: p => p === 'display' ? prio : '',
+                setProperty(p, v, pr) {
+                    if (p === 'display') {
+                        if (prio === 'important' && pr !== 'important') return;
+                        display = v; prio = pr || '';
+                    }
+                },
+                removeProperty(p) { if (p === 'display') { display = ''; prio = ''; } }
+            }
+        };
+    }
+    const hidden = makeEl('none'), app = makeEl('block'), empty = makeEl('');
+    const saved = [
+        { el: hidden, display: hidden.style.getPropertyValue('display'), priority: hidden.style.getPropertyPriority('display') },
+        { el: app, display: app.style.getPropertyValue('display'), priority: app.style.getPropertyPriority('display') },
+        { el: empty, display: empty.style.getPropertyValue('display'), priority: empty.style.getPropertyPriority('display') }
+    ];
+    hidden.style.setProperty('display', 'none', 'important');
+    app.style.setProperty('display', 'none', 'important');
+    empty.style.setProperty('display', 'none', 'important');
+    const window = { screenTurnedOffAt: Date.now() - 2000, __ttScreenOffSaved: saved };
+    const handler = vm.runInNewContext('(' + source.slice(callback.start, callback.end) + ')', {
+        window, keys: {}, configRead: () => false, console: { info() {} },
+        document: { getElementById() {}, querySelector() {}, body: { children: [hidden, app, empty] } }
+    });
+    handler({ type: 'keydown', keyCode: 13 });
+    assert.equal(hidden.style.getPropertyValue('display'), 'none');
+    assert.equal(hidden.style.getPropertyPriority('display'), '');
+    assert.equal(app.style.getPropertyValue('display'), 'block');
+    assert.equal(app.style.getPropertyPriority('display'), '');
+    assert.equal(empty.style.getPropertyValue('display'), '');
+    assert.equal(window.screenTurnedOffAt, null);
+});

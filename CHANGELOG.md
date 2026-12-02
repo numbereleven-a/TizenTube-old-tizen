@@ -1,5 +1,29 @@
 # Changelog
 
+## v2.5.2
+
+### Playback and UI
+
+- Kept the main video element visible to address art-track songs stalling at 0:00 on Tizen 3.0 (#1). Confirmed safe on Tizen 2.4 (no Tizen 3.0 TV is currently available for independent re-verification).
+- Fixed waking from **Turn off screen** on legacy WebKit so previously hidden UI elements are not forced visible and the player container restores properly.
+- Fixed **Launch to on Startup** resetting to `null` on restart.
+- Fixed subtitle auto-translate failing with an undefined variable error when the language cannot be inferred.
+- Fixed the clock staying hidden after disabling hide-during-playback, stopped leaked intervals in **Who's Watching**, and added null-safety guards across player, PiP, and guide handlers.
+- Cleared stale loading/seeking feedback once playback is active and narrowed SponsorBlock DOM observation to the player container.
+- Skipped unused Cobalt-only auto frame rate polling on Tizen.
+
+### Localization
+
+- Preserved regional language tags (such as `pt-BR`, `pt-PT`, `es-419`) and completed Brazilian Portuguese translations (#2).
+- Fixed the manual SponsorBlock skip prompt displaying a raw translation key (#3).
+- Updated and completed Russian translations (#4).
+
+### Network and diagnostics
+
+- Restricted NaCl idle keep-alive socket reuse to idempotent `GET`/`HEAD` requests so `POST` calls do not fail on closed idle sockets without retry.
+- Evicted the oldest entries from the NaCl DNS and TLS session caches, cleared cached DNS on handshake failures, and trimmed optional whitespace in chunked transfer sizes.
+- Guarded `postMessage` calls when the NaCl module is unavailable and preserved TLS cipher names and `googlevideo.com` hostnames in redacted logs.
+
 ## v2.5.1
 
 ### Startup

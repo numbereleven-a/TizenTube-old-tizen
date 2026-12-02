@@ -47,6 +47,7 @@ window.yt.player.Application = window.yt.player.Application || {};
 });
 
 // The document keeps the widget origin; resolve YouTube's relative API URLs.
+let urlParser;
 const open = XMLHttpRequest.prototype.open;
 XMLHttpRequest.prototype.open = function (method, url) {
     const args = Array.prototype.slice.call(arguments);
@@ -55,8 +56,9 @@ XMLHttpRequest.prototype.open = function (method, url) {
     // Full URLs need no JS URL parser: long media/statistics queries are costly
     // to parse character by character on the old WebKit.
     if (parent.__legacyTLS && /^https?:\/\//i.test(value)) {
-        target = parent.document.createElement('a');
-        target.href = value;
+        urlParser = urlParser || parent.document.createElement('a');
+        urlParser.href = value;
+        target = urlParser;
     } else {
         target = new URL(value, 'https://www.youtube.com/tv');
     }

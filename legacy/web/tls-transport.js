@@ -187,7 +187,7 @@
                 cdnFailure(r, r.tlsReady ? 'response-wait' : 'tls-wait');
             }
             trace(r, 'net.end', 'reason=' + (reason || 'abort') + '; bytes=' + (r.received || 0) + '; status=' + (r.status || 0));
-            if (r.active) module.postMessage({ type: 'abort', id: r.id });
+            if (r.active) postNative({ type: 'abort', id: r.id });
             remove(r); r.callback = null;
         }
         function requeue(r) {
@@ -328,8 +328,12 @@
         }
         container.addEventListener('error', onModuleFailure, true);
         container.addEventListener('crash', onModuleFailure, true);
+        function postNative(message) {
+            if (ready && !failed && module && typeof module.postMessage === 'function') module.postMessage(message);
+        }
         function startModule() {
             var previous = module;
+            clearTimeout(startTimer);
             failed = crashed = ready = false;
             diagnostics = []; logDiagnosticReply = false;
             module = root.document.createElement('embed'); module.type = 'application/x-nacl'; module.src = 'tls-client.nmf';
@@ -352,7 +356,7 @@
             setDiagnostics: function (value) {
                 extendedDiagnostics = value !== false;
                 logDiagnosticReply = false; diagnostics = [];
-                module.postMessage({ type: 'diagnostic-setting', enabled: extendedDiagnostics });
+                postNative({ type: 'diagnostic-setting', enabled: extendedDiagnostics });
                 log.record('diagnostics.mode', extendedDiagnostics ? 'extended' : 'basic');
             },
             setMode: function (value) {
@@ -361,7 +365,7 @@
                 notify(); log.record('tls.mode', mode);
             },
             system: function (group) { if (group === 'video' && last.video !== 'unknown') { last.video = 'unknown'; media = { video: 'unknown', audio: 'unknown' }; ciphers.video = ciphers.audio = 'unknown'; notify(); } },
-            inspect: function (recordReply) { if (!extendedDiagnostics) return []; if (recordReply) logDiagnosticReply = true; module.postMessage({ type: 'inspect' }); return diagnostics; },
+            inspect: function (recordReply) { if (!extendedDiagnostics) return []; if (recordReply) logDiagnosticReply = true; postNative({ type: 'inspect' }); return diagnostics; },
             install: function (win) { install(win, api); }
         };
         startModule();
@@ -611,7 +615,9 @@
         win.XMLHttpRequest = XHR;
         // The compatibility bundle installs whatwg-fetch over this XHR implementation.
         win.fetch = undefined;
-        if (win.navigator.sendBeacon) win.navigator.sendBeacon = function (url, data) { var xhr = new XHR(); xhr.open('POST', url, true); xhr.send(data); return true; };
+        if (win.navigator.sendBeacon) win.navigator.sendBeacon = function (url, data) {
+            try { var xhr = new XHR(); xhr.open('POST', url, true); xhr.send(data); return true; } catch (_) { return false; }
+        };
         win.addEventListener('unload', function () { live.slice().forEach(function (xhr) { xhr.abort(); }); });
     }
     root.LegacyTLS = { create: create, install: install };

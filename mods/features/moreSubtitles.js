@@ -47,7 +47,7 @@ export function getCountryLanguage(countryCode) {
         const zhRegionMap = { CN: "zh-CN", TW: "zh-TW", HK: "zh-HK", SG: "zh-CN" };
         if (zhRegionMap[region]) {
             const code = zhRegionMap[region];
-            const name = languages.language.standard.long[code] || code;
+            const name = getComprehensiveLanguageList()[code] || code;
             return { code, name };
         }
 
@@ -81,6 +81,7 @@ function getUserLanguage() {
 }
 
 let isPatched = false;
+let patchTimer = null;
 
 // Function to get user's country code
 function getUserCountryCode() {
@@ -208,12 +209,14 @@ function createSectionTitle(title) {
 // Main function to patch the subtitle menu
 function patchSubtitleMenu() {
     if (isPatched) return;
+    clearTimeout(patchTimer);
+    patchTimer = null;
 
     const player = document.querySelector('.html5-video-player');
-    if (!player) return setTimeout(patchSubtitleMenu, 250);
+    if (!player) { patchTimer = setTimeout(patchSubtitleMenu, 250); return; }
 
     // Always patch if possible - settings will be checked dynamically
-    if (!window._yttv) return setTimeout(patchSubtitleMenu, 250);
+    if (!window._yttv) { patchTimer = setTimeout(patchSubtitleMenu, 250); return; }
     const yttvInstance = Object.values(window._yttv).find(
         (obj) =>
             obj &&
@@ -326,7 +329,7 @@ function patchSubtitleMenu() {
                     }
                 } else {
                     console.warn(
-                        `TizenTube Subtitle Localization: No language mapping found for country code: ${userCountryCode}`
+                        `TizenTube Subtitle Localization: No language mapping found for country code: ${getUserCountryCode()}`
                     );
                 }
             }

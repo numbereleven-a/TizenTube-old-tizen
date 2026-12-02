@@ -48,11 +48,9 @@ function toggleClock(value) {
             const shouldHideWhenVideoPlaying = configRead('clockHideWhenVideoPlaying');
             const ytlrWatchDefault = document.querySelector('ytlr-watch-default');
             
-            if (shouldHideWhenVideoPlaying) {
-                if (ytlrWatchDefault && ytlrWatchDefault.getAttribute('hybridnavfocusable') === 'true')
-                    actualClock.style.display = 'none';
-                else actualClock.style.display = 'block';
-            }
+            const nextDisplay = shouldHideWhenVideoPlaying && ytlrWatchDefault &&
+                ytlrWatchDefault.getAttribute('hybridnavfocusable') === 'true' ? 'none' : 'block';
+            if (actualClock.style.display !== nextDisplay) actualClock.style.display = nextDisplay;
 
             let hours = now.getHours();
             if (is12HourFormat) {

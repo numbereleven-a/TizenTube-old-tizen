@@ -85,8 +85,10 @@ try {
 Object.keys(savedConfig).forEach(key => { localConfig[key] = savedConfig[key]; });
 Object.keys(defaultConfig).forEach(key => {
   const fallback = defaultConfig[key], value = localConfig[key];
-  const valid = Array.isArray(fallback) ? Array.isArray(value) :
-    typeof value === typeof fallback && (typeof fallback !== 'number' || Number.isFinite(value));
+  const valid = key === 'launchToOnStartup'
+    ? (value === null || typeof value === 'string')
+    : Array.isArray(fallback) ? Array.isArray(value)
+    : typeof value === typeof fallback && (typeof fallback !== 'number' || Number.isFinite(value));
   if (!valid) localConfig[key] = Array.isArray(fallback) ? fallback.slice() : fallback;
   else if (Array.isArray(fallback)) localConfig[key] = value.filter(item => typeof item === 'string' ||
     (key === 'sidebarContentsOrder' && item && typeof item.browseId === 'string' && typeof item.title === 'string'));

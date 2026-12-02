@@ -252,7 +252,7 @@ class SponsorBlockHandler {
       return;
     }
 
-    if (!this.video || !this.video.duration) {
+    if (!this.video || !Number.isFinite(this.video.duration) || this.video.duration <= 0) {
       console.info('No video duration yet');
       return;
     }
@@ -311,7 +311,7 @@ class SponsorBlockHandler {
         this.positionOverlay();
       }
     });
-    this.observer.observe(document.body, { childList: true, subtree: true });
+    this.observer.observe(document.querySelector('ytlr-player') || document.body, { childList: true, subtree: true });
     this.mountOverlay();
   }
 
@@ -429,10 +429,11 @@ class SponsorBlockHandler {
           showToast('SponsorBlock', t('sponsorblock.toasts.skipping', { segment: skipName }));
         }
         if (window.__legacyLog) window.__legacyLog.record('sponsor.skip-request', segment.category + '; target=' + end);
-        const target = this.video.duration - end < 1 ? end - 1 : end;
+        const target = Number.isFinite(this.video.duration) && this.video.duration - end < 1 ? Math.max(start, end - 1) : end;
         this.pendingAutoSkip = { uuid: segment.UUID, end, landing: null };
-        if (window.__legacyDirect) {
-          document.querySelector('.html5-video-player').seekTo(target, true);
+        const player = window.__legacyDirect ? document.querySelector('.html5-video-player') : null;
+        if (player && typeof player.seekTo === 'function') {
+          player.seekTo(target, true);
         } else this.video.currentTime = target;
         this.scheduleSkip();
       }
@@ -452,8 +453,10 @@ class SponsorBlockHandler {
     const skip = () => {
       const segment = this.currentManualSegment();
       if (!segment) return;
-      const target = this.video.duration - segment.segment[1] < 1 ? segment.segment[1] - 1 : segment.segment[1];
-      if (window.__legacyDirect) document.querySelector('.html5-video-player').seekTo(target, true);
+      const [start, end] = segment.segment;
+      const target = Number.isFinite(this.video.duration) && this.video.duration - end < 1 ? Math.max(start, end - 1) : end;
+      const player = window.__legacyDirect ? document.querySelector('.html5-video-player') : null;
+      if (player && typeof player.seekTo === 'function') player.seekTo(target, true);
       else this.video.currentTime = target;
       this.manualButton.style.display = 'none';
     };

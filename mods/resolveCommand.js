@@ -154,7 +154,7 @@ export function patchResolveCommand() {
                 } else if (cmd?.watchEndpoint?.videoId) {
                     window.isPipPlaying = false;
                     const ytlrPlayerContainer = document.querySelector('ytlr-player-container');
-                    ytlrPlayerContainer.style.removeProperty('z-index');
+                    ytlrPlayerContainer?.style.removeProperty('z-index');
                 }
 
                 if (cmd.customAction) return window._yttv[key].instance.resolveCommand(cmd, _);
@@ -210,9 +210,13 @@ function customAction(action, parameters) {
             kE.which = 27;
             document.dispatchEvent(kE);
 
-            if (window.__legacyDirect) {
-                document.querySelector('.html5-video-player').seekTo(parameters.time, true);
-            } else document.querySelector('video').currentTime = parameters.time;
+            const skipPlayer = window.__legacyDirect ? document.querySelector('.html5-video-player') : null;
+            if (skipPlayer && typeof skipPlayer.seekTo === 'function') {
+                skipPlayer.seekTo(parameters.time, true);
+            } else {
+                const skipVideo = document.querySelector('video');
+                if (skipVideo) skipVideo.currentTime = parameters.time;
+            }
             break;
         case 'TT_SETTINGS_SHOW':
             modernUI();
@@ -229,7 +233,8 @@ function customAction(action, parameters) {
             break;
         case 'SET_PLAYER_SPEED':
             const speed = Number(parameters);
-            document.querySelector('video').playbackRate = speed;
+            const speedVideo = document.querySelector('video');
+            if (speedVideo && Number.isFinite(speed) && speed > 0) speedVideo.playbackRate = speed;
             break;
         case 'ENTER_MP':
             enablePip();
@@ -274,8 +279,9 @@ function customAction(action, parameters) {
             break;
         case 'SHARE':
             const videoPlayer = document.querySelector('.html5-video-player');
-            const videoData = videoPlayer.getVideoData();
-            const videoId = videoData.video_id;
+            const videoData = videoPlayer?.getVideoData?.();
+            const videoId = videoData?.video_id;
+            if (!videoId) break;
             const shareUrl = `https://www.youtube.com/watch?v=${videoId}`;
 
             const qr = qrcode.qrcode(6, 'H');
@@ -319,10 +325,19 @@ function customAction(action, parameters) {
             showToast(t('toasts.sidebarContentsUpdated.title'), t('toasts.sidebarContentsUpdated.subtitle'));
             break;
         case 'SCREEN_OFF':
+            if (window.screenTurnedOffAt) break;
+            const savedDisplays = [];
             for (const child of document.body.children) {
-                if (child.tagName.toLowerCase() === 'script' || child.tagName.toLowerCase() === 'svg') continue;
+                const tag = child.tagName.toLowerCase();
+                if (tag === 'script' || tag === 'svg' || tag === 'style') continue;
+                savedDisplays.push({
+                    el: child,
+                    display: child.style.getPropertyValue('display'),
+                    priority: child.style.getPropertyPriority('display')
+                });
                 child.style.setProperty('display', 'none', 'important');
             }
+            window.__ttScreenOffSaved = savedDisplays;
             window.screenTurnedOffAt = Date.now();
             break;
     }

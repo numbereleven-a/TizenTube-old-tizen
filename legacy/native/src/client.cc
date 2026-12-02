@@ -174,29 +174,38 @@ public:
     void HandleMessage(const pp::Var& value) override {
         if (!value.is_dictionary()) return;
         pp::VarDictionary m(value);
-        if (m.Get("type").AsString() == "diagnostic-setting") {
-            if (!m.Get("enabled").AsBool()) for (auto& entry : requests_) entry.second->DisableDiagnostics();
+        if (!m.Get("type").is_string()) return;
+        const std::string type = m.Get("type").AsString();
+        if (type == "diagnostic-setting") {
+            if (m.Get("enabled").is_bool() && !m.Get("enabled").AsBool()) for (auto& entry : requests_) entry.second->DisableDiagnostics();
             return;
         }
-        if (m.Get("type").AsString() == "inspect") {
+        if (type == "inspect") {
             pp::VarArray active; uint32_t i = 0;
             for (const auto& entry : requests_) active.Set(i++, entry.second->Diagnostics());
             pp::VarDictionary d; d.Set("type", "diagnostics"); d.Set("requests", active); PostMessage(d); return;
         }
         if (!m.Get("id").is_int()) return;
         const int id = m.Get("id").AsInt();
-        if (m.Get("type").AsString() == "abort") {
+        if (type == "abort") {
             auto it = requests_.find(id);
             if (it != requests_.end()) it->second->Finish("abort");
-        } else if (m.Get("type").AsString() == "request" && !requests_.count(id)) {
+        } else if (type == "request" && !requests_.count(id)) {
             if (requests_.size() >= 8) { pp::VarDictionary e; e.Set("type", "error"); e.Set("id", id); e.Set("error", "Connection limit"); PostMessage(e); return; }
-            const std::string key = Lower(m.Get("host").AsString()) + ":" + Decimal(m.Get("port").AsInt()) + "|" + m.Get("mode").AsString();
+            const std::string host = m.Get("host").is_string() ? m.Get("host").AsString() : "";
+            const int port = m.Get("port").is_int() ? m.Get("port").AsInt() : 0;
+            const std::string mode = m.Get("mode").is_string() ? m.Get("mode").AsString() : "";
+            const std::string method = m.Get("method").is_string() ? m.Get("method").AsString() : "";
+            const std::string key = Lower(host) + ":" + Decimal(port) + "|" + mode;
             const double now = pp::Module::Get()->core()->GetTimeTicks();
             for (auto it = idle_.begin(); it != idle_.end();) {
                 if (now - it->at > 20) it = idle_.erase(it); else ++it;
             }
-            for (auto it = idle_.begin(); it != idle_.end(); ++it) {
-                if (!m.Get("freshConnection").AsBool() && it->request->key() == key) {
+            const bool fresh = m.Get("freshConnection").is_bool() && m.Get("freshConnection").AsBool();
+            // Only reuse idle sockets for idempotent methods that can safely retry if the peer closed them.
+            const bool can_reuse = !fresh && (method == "GET" || method == "HEAD");
+            for (auto it = idle_.begin(); can_reuse && it != idle_.end(); ++it) {
+                if (it->request->key() == key) {
                     requests_[id] = std::move(it->request); idle_.erase(it);
                     requests_[id]->Prepare(m); break;
                 }
@@ -214,7 +223,11 @@ public:
         return it->second.address;
     }
     void RememberAddress(const std::string& key, const pp::NetAddress& address) {
-        if (dns_.size() >= 32) dns_.erase(dns_.begin());
+        if (dns_.size() >= 32 && dns_.find(key) == dns_.end()) {
+            auto oldest = dns_.begin();
+            for (auto it = dns_.begin(); it != dns_.end(); ++it) if (it->second.at < oldest->second.at) oldest = it;
+            dns_.erase(oldest);
+        }
         dns_[key] = {address, pp::Module::Get()->core()->GetTimeTicks()};
     }
     void ForgetAddress(const std::string& key) { dns_.erase(key); }
@@ -233,7 +246,11 @@ public:
         if (mbedtls_ssl_get_verify_result(ssl) != 0) return;
         std::unique_ptr<Session> session(new Session());
         if (mbedtls_ssl_get_session(ssl, &session->value)) return;
-        if (sessions_.size() >= 32) sessions_.erase(sessions_.begin());
+        if (sessions_.size() >= 32 && sessions_.find(key) == sessions_.end()) {
+            auto oldest = sessions_.begin();
+            for (auto it = sessions_.begin(); it != sessions_.end(); ++it) if (it->second->at < oldest->second->at) oldest = it;
+            sessions_.erase(oldest);
+        }
         sessions_[key] = std::move(session);
     }
     void Retire(int id) { pp::Module::Get()->core()->CallOnMainThread(0, callbacks_.NewCallback(&Transport::Remove, id)); }
@@ -420,8 +437,12 @@ void Request::Read(int32_t code) {
     read_pending_ = false; read_ready_ = true; read_result_ = code; incoming_offset_ = 0;
     if (code < 0) { FailCode("TCP read", code); return; } Drive();
 }
-void Request::Timeout(int32_t) { Finish("timeout"); }
+void Request::Timeout(int32_t) {
+    if (operation_ == Handshake) owner_->ForgetAddress(Lower(host_) + ":" + Decimal(port_));
+    Finish("timeout");
+}
 void Request::FailCode(const char* label, int code) {
+    if (operation_ == Handshake) owner_->ForgetAddress(Lower(host_) + ":" + Decimal(port_));
     // A reset during the TLS handshake cannot have sent an HTTP request yet.
     retryable_ = operation_ == Handshake && code == PP_ERROR_FAILED && strcmp(label, "TCP read") == 0;
     Finish(std::string(label) + ": " + Decimal(code));
@@ -552,7 +573,7 @@ bool Request::ParseResponse() {
             if (end == std::string::npos) {
                 if (response_.size() > 8192) { Finish("Chunk line exceeds limit"); return false; } return true;
             }
-            std::string size = response_.substr(0, end); size = size.substr(0, size.find(';'));
+            std::string size = Trim(response_.substr(0, end)); size = Trim(size.substr(0, size.find(';')));
             if (!Number(size, 16, &chunk_remaining_)) { Finish("Invalid chunk size"); return false; }
             response_.erase(0, end + 2); chunk_state_ = chunk_remaining_ ? 1 : 3;
         } else if (chunk_state_ == 1) {

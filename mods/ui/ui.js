@@ -96,18 +96,18 @@ function execute_once_dom_loaded() {
           // "OK" button
           console.log('OK button pressed');
           const focusedElement = document.querySelector(':focus');
-          if (focusedElement.type === 'checkbox') {
+          if (focusedElement && focusedElement.type === 'checkbox') {
             focusedElement.checked = !focusedElement.checked;
             focusedElement.dispatchEvent(new Event('change'));
           }
           evt.preventDefault();
           evt.stopPropagation();
           return;
-        } else if (evt.keyCode === 27 && document.querySelector(':focus').type !== 'text') {
+        } else if (evt.keyCode === 27 && document.querySelector(':focus')?.type !== 'text') {
           // Back button
           uiContainer.style.display = 'none';
           uiContainer.blur();
-        } else if (document.querySelector(':focus').type === 'text' && evt.keyCode === 27) {
+        } else if (document.querySelector(':focus')?.type === 'text' && evt.keyCode === 27) {
           const focusedElement = document.querySelector(':focus');
           focusedElement.value = focusedElement.value.slice(0, -1);
         }
@@ -115,8 +115,9 @@ function execute_once_dom_loaded() {
 
         if (evt.key === 'Enter' || evt.Uc?.key === 'Enter') {
           // If the focused element is a text input, emit a change event.
-          if (document.querySelector(':focus').type === 'text') {
-            document.querySelector(':focus').dispatchEvent(new Event('change'));
+          const focusedElement = document.querySelector(':focus');
+          if (focusedElement && focusedElement.type === 'text') {
+            focusedElement.dispatchEvent(new Event('change'));
           }
         }
       }
@@ -161,7 +162,8 @@ function execute_once_dom_loaded() {
       const video = document.querySelector('video');
       if (video && isFinite(video.duration)) {
         const time = (percentage / 100) * video.duration;
-        if (window.__legacyDirect) document.querySelector('.html5-video-player').seekTo(time, true);
+        const player = window.__legacyDirect ? document.querySelector('.html5-video-player') : null;
+        if (player && typeof player.seekTo === 'function') player.seekTo(time, true);
         else video.currentTime = time;
       }
     }
@@ -169,23 +171,33 @@ function execute_once_dom_loaded() {
     const container = document.getElementById('container');
 
     if (window.screenTurnedOffAt && Date.now() - window.screenTurnedOffAt > 1000) {
-      for (const child of document.body.children) {
-        if (child.tagName.toLowerCase() === 'script' || child.tagName.toLowerCase() === 'svg') continue;
-
-        child.style.setProperty('display', 'block', 'important');
+      const saved = Array.isArray(window.__ttScreenOffSaved) ? window.__ttScreenOffSaved : [];
+      if (saved.length) {
+        for (const entry of saved) {
+          // Legacy WebKit ignores setProperty(..., '') over an existing !important value.
+          entry.el.style.removeProperty('display');
+          if (entry.display) entry.el.style.setProperty('display', entry.display, entry.priority || '');
+        }
+      } else {
+        for (const child of document.body.children) {
+          const tag = child.tagName.toLowerCase();
+          if (tag === 'script' || tag === 'svg' || tag === 'style') continue;
+          child.style.removeProperty('display');
+        }
       }
+      window.__ttScreenOffSaved = null;
       window.screenTurnedOffAt = null;
     }
 
-    if (configRead('enableScreenDimming')) {
+    if (configRead('enableScreenDimming') && container) {
       if (keyTimeout) {
         clearTimeout(keyTimeout);
       }
       container.style.setProperty('opacity', '1', 'important');
       keyTimeout = setTimeout(() => {
         const videoPlayer = document.querySelector('.html5-video-player');
-        const playerStateObject = videoPlayer.getPlayerStateObject();
-        if (playerStateObject.isPlaying) return;
+        const playerStateObject = videoPlayer?.getPlayerStateObject?.();
+        if (playerStateObject?.isPlaying) return;
         container.style.setProperty('opacity', (1 - configRead('dimmingOpacity')).toString(), 'important');
       }, configRead('dimmingTimeout') * 1000);
     }
@@ -216,7 +228,7 @@ function execute_once_dom_loaded() {
       if (evt.type === 'keydown') {
         if (document.querySelector('ytlr-search-text-box > .zylon-focus') && window.isPipPlaying) {
           const ytlrPlayer = document.querySelector('ytlr-player');
-          ytlrPlayer.style.setProperty('background-color', 'rgb(0, 0, 0)');
+          if (ytlrPlayer) ytlrPlayer.style.setProperty('background-color', 'rgb(0, 0, 0)');
           pipToFullscreen();
         }
       }
@@ -237,8 +249,14 @@ function execute_once_dom_loaded() {
   }
 
   if (configRead('reloadHomeOnStartup')) {
-    if (configRead('launchToOnStartup')) {
-      resolveCommand(JSON.parse(configRead('launchToOnStartup')));
+    const startupCommand = configRead('launchToOnStartup');
+    let parsedStartup = null;
+    if (startupCommand) {
+      try { parsedStartup = JSON.parse(startupCommand); }
+      catch (_) { console.warn('Invalid launchToOnStartup configuration'); }
+    }
+    if (parsedStartup) {
+      resolveCommand(parsedStartup);
     } else {
       resolveCommand({
         signalAction: {
