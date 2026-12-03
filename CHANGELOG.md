@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.5.3
+
+### Playback and UI
+
+- Observed `ytlr-player-container` (and reattached if replaced) in SponsorBlock so segment markers and skip overlays reliably rebuild when YouTube updates player controls.
+- Resolved `PlayerService` and `PlaybackPreviewService` on demand when entering Mini Player so PiP still works if YouTube finishes initializing services after startup polling stops.
+- Guarded Mini Player entry when playback metadata is missing and rolled back player styles, listeners, and PiP state cleanly on abort.
+- Kept retrying subtitle auto-translate menu patching until both the video player and YouTube's `resolveCommand` are ready instead of stopping the retry timer early.
+
+### Network
+
+- Handled missing or throwing NaCl `postMessage` calls during request dispatch by releasing active slots and reporting XHR errors asynchronously instead of throwing synchronously from `xhr.send()` or leaving requests stuck.
+
 ## v2.5.2
 
 ### Playback and UI

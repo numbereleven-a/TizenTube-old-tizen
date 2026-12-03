@@ -243,6 +243,10 @@ class SponsorBlockHandler {
       this.video.addEventListener(type, this.scheduleSkipHandler);
     });
     this.video.addEventListener('durationchange', this.durationChangeHandler);
+    if (this.segmentsoverlay) {
+      this.observeOverlay();
+      this.mountOverlay();
+    }
   }
 
   buildOverlay() {
@@ -311,14 +315,24 @@ class SponsorBlockHandler {
         this.positionOverlay();
       }
     });
-    this.observer.observe(document.querySelector('ytlr-player') || document.body, { childList: true, subtree: true });
+    this.observeOverlay();
     this.mountOverlay();
+  }
+
+  observeOverlay() {
+    if (!this.active || !this.observer) return;
+    // Observe a stable ancestor so replacing ytlr-player still remounts markers onto the new progress bar.
+    const root = document.querySelector('ytlr-player-container') || document.body;
+    if (this.observedRoot === root && document.body.contains(root)) return;
+    if (this.observedRoot) this.observer.disconnect();
+    this.observedRoot = root;
+    this.observer.observe(root, { childList: true, subtree: true });
   }
 
   mountOverlay() {
     this.slider = document.querySelector('ytlr-redux-connect-ytlr-progress-bar');
     if (!this.slider) return;
-    this.slider.appendChild(this.segmentsoverlay);
+    if (this.segmentsoverlay.parentNode !== this.slider) this.slider.appendChild(this.segmentsoverlay);
     this.positionOverlay();
   }
 
@@ -515,6 +529,7 @@ class SponsorBlockHandler {
       this.observer.disconnect();
       this.observer = null;
     }
+    this.observedRoot = null;
 
     if (this.segmentsoverlay) {
       this.segmentsoverlay.remove();

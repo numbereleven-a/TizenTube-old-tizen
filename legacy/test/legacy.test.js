@@ -967,3 +967,47 @@ test('screen off wake restores prior display values without unhiding hidden elem
     assert.equal(empty.style.getPropertyValue('display'), '');
     assert.equal(window.screenTurnedOffAt, null);
 });
+
+test('PiP resolves late services on button press and cleans up failed entry without shrinking next play', () => {
+    const source = fs.readFileSync(path.resolve(__dirname, '../../mods/features/pictureInPicture.js'), 'utf8')
+        .replace(/^import .*$/gm, '')
+        .replace(/export\s*\{[\s\S]*\}\s*$/, 'window.__pip = { enablePip, pipToFullscreen };');
+    const timers = [];
+    let mutationCb = null;
+    const videoListeners = new Map();
+    const video = {
+        currentTime: 15, style: { removeProperty() {} },
+        addEventListener(t, fn) { (videoListeners.get(t) || videoListeners.set(t, new Set()).get(t)).add(fn); },
+        removeEventListener(t, fn) { videoListeners.get(t)?.delete(fn); }
+    };
+    const player = { style: { display: '', backgroundColor: '' }, classList: { contains: () => false } };
+    const container = { style: { zIndex: '' } };
+    const window = { _yttv: {}, innerWidth: 1920, innerHeight: 1080, addEventListener() {} };
+    let resolveCalls = 0;
+    vm.runInNewContext(source, {
+        window, resolveCommand() { resolveCalls++; },
+        document: {
+            readyState: 'complete', body: {},
+            querySelector: s => s === 'video' ? video : s === 'ytlr-player' ? player : s === 'ytlr-player-container' ? container : null
+        },
+        MutationObserver: class { constructor(fn) { mutationCb = fn; } observe() {} disconnect() {} },
+        setTimeout(fn) { timers.push(fn); return timers.length; }, clearTimeout() {}
+    });
+    // Exhaust all 40 startup polling attempts before services appear.
+    while (timers.length) timers.shift()();
+    const playerService = { loadedPlaybackConfig: { watchEndpoint: { videoId: 'synthetic' } }, loadVideo() {} };
+    const registry = new Map([['PlayerService', playerService], ['PlaybackPreviewService', { start() {}, stop() {} }]]);
+    window._yttv.services = { mappings: true, get: key => registry.get(key) };
+    window.__pip.enablePip();
+    assert.equal(resolveCalls, 1, 'Button press must resolve late services even after startup polling stopped');
+    // Simulate playback config disappearing before the 1s loadVideo timer fires.
+    mutationCb([{ attributeName: 'class' }]);
+    assert.equal(player.style.display, 'block');
+    assert.equal(videoListeners.get('play').size, 1);
+    playerService.loadedPlaybackConfig = null;
+    while (timers.length) timers.shift()();
+    assert.equal(window.isPipPlaying, false);
+    assert.equal(videoListeners.get('play').size, 0, 'Failed PiP entry must remove play listener');
+    assert.equal(player.style.display, '', 'Failed PiP entry must restore player styles');
+    assert.equal(container.style.zIndex, '');
+});

@@ -151,10 +151,20 @@
                 trace(r, 'net.start', 'waitMs=' + (Date.now() - r.queuedAt));
                 for (var key in h) if (Object.prototype.hasOwnProperty.call(h, key)) lines += key + ': ' + h[key] + '\r\n';
                 if (!h['user-agent']) lines += 'User-Agent: ' + root.navigator.userAgent + '\r\n';
-                module.postMessage({ type: 'request', id: r.id, method: r.method, host: u.hostname,
-                    diagnostics: extendedDiagnostics, rid: r.trace, kind: r.track, endpoint: extendedDiagnostics ? endpoint(u) : '', itag: r.itag,
-                    port: +(u.port || 443), path: (u.pathname.charAt(0) === '/' ? u.pathname : '/' + u.pathname) + u.search,
-                    headers: lines, body: r.body, mode: r.mode, freshConnection: r.retries > 0 });
+                var sent = false;
+                if (module && typeof module.postMessage === 'function') {
+                    try {
+                        module.postMessage({ type: 'request', id: r.id, method: r.method, host: u.hostname,
+                            diagnostics: extendedDiagnostics, rid: r.trace, kind: r.track, endpoint: extendedDiagnostics ? endpoint(u) : '', itag: r.itag,
+                            port: +(u.port || 443), path: (u.pathname.charAt(0) === '/' ? u.pathname : '/' + u.pathname) + u.search,
+                            headers: lines, body: r.body, mode: r.mode, freshConnection: r.retries > 0 });
+                        sent = true;
+                    } catch (_) {}
+                }
+                if (!sent) {
+                    moduleFailure(true, true);
+                    return;
+                }
             }
             notify();
         }
@@ -215,7 +225,7 @@
             else pump();
             return r;
         }
-        function moduleFailure(terminal) {
+        function moduleFailure(terminal, deferCallbacks) {
             crashed = crashed || terminal;
             clearTimeout(startTimer);
             if (failed) return;
@@ -223,8 +233,11 @@
             Object.keys(requests).forEach(function (id) {
                 var r = requests[id];
                 if (!r) return;
-                trace(r, 'net.end', 'reason=module-unavailable'); remove(r);
-                if (r.callback) r.callback({ type: 'error', error: 'NaCl transport unavailable' });
+                var cb = r.callback;
+                trace(r, 'net.end', 'reason=module-unavailable'); remove(r); r.callback = null;
+                if (!cb) return;
+                if (deferCallbacks) setTimeout(function () { cb({ type: 'error', error: 'NaCl transport unavailable' }); }, 0);
+                else cb({ type: 'error', error: 'NaCl transport unavailable' });
             });
             notify();
         }
@@ -502,7 +515,8 @@
                 if (!body) { fail(self, 'error'); return; }
                 self._request = transport.request(self._method, self._target, self._headers, body, function (m) {
                     if (!self._sent || self._generation !== generation) return;
-                    self._traceId = self._request.trace; self._nativeId = m.id;
+                    if (self._request) self._traceId = self._request.trace;
+                    self._nativeId = m.id;
                     if (m.type === 'headers') {
                         self._status = m.status; self._statusText = m.statusText; self._responseHeaders = m.headers; self._url = m.url; state(self, 2);
                     } else if (m.type === 'data') {

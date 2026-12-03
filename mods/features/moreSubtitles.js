@@ -82,6 +82,7 @@ function getUserLanguage() {
 
 let isPatched = false;
 let patchTimer = null;
+let patchAttempts = 0;
 
 // Function to get user's country code
 function getUserCountryCode() {
@@ -213,28 +214,27 @@ function patchSubtitleMenu() {
     patchTimer = null;
 
     const player = document.querySelector('.html5-video-player');
-    if (!player) { patchTimer = setTimeout(patchSubtitleMenu, 250); return; }
-
-    // Always patch if possible - settings will be checked dynamically
-    if (!window._yttv) { patchTimer = setTimeout(patchSubtitleMenu, 250); return; }
-    const yttvInstance = Object.values(window._yttv).find(
+    const yttvInstance = window._yttv && Object.values(window._yttv).find(
         (obj) =>
             obj &&
             obj.instance &&
             typeof obj.instance.resolveCommand === "function"
     );
 
-    if (
-        !yttvInstance ||
-        yttvInstance.instance.resolveCommand.isPatchedBySubtitleLocalization
-    ) {
-        if (!yttvInstance) {
+    if (!player || !yttvInstance) {
+        if (++patchAttempts <= 240) {
+            patchTimer = setTimeout(patchSubtitleMenu, 250);
+        } else {
             console.error(
                 "TizenTube Subtitle Localization: Could not find resolveCommand instance."
             );
-        } else {
-            console.log("TizenTube Subtitle Localization: Already patched.");
         }
+        return;
+    }
+
+    if (yttvInstance.instance.resolveCommand.isPatchedBySubtitleLocalization) {
+        console.log("TizenTube Subtitle Localization: Already patched.");
+        isPatched = true;
         return;
     }
 
@@ -376,15 +376,7 @@ function patchSubtitleMenu() {
     isPatched = true;
 }
 
-// Wait for the YouTube TV app to be ready
-const interval = setInterval(() => {
-    if (window._yttv && Object.keys(window._yttv).length > 0) {
-        patchSubtitleMenu();
-        clearInterval(interval);
-    }
-}, 1000);
-
-// Also try to patch when DOM is loaded
+// Start patching once DOM is ready; patchSubtitleMenu retries until resolveCommand is available.
 if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", patchSubtitleMenu);
 } else {

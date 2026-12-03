@@ -318,3 +318,35 @@ test('SponsorBlock applies live category changes and cancels disabled handlers b
     settings.enableSponsorBlock=true;changed({detail:{key:'enableSponsorBlock'}});await new Promise(resolve=>setImmediate(resolve));
     assert.ok(context.window.sponsorblock);assert.notEqual(context.window.sponsorblock,old);assert.equal(context.window.sponsorblock.videoID,'synthetic');
 });
+
+test('SponsorBlock remounts markers when ytlr-player is replaced inside ytlr-player-container', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../../mods/features/sponsorblock.js'), 'utf8');
+    const makeNode = () => ({
+        style: { setProperty() {} }, classList: { add() {}, contains: () => true },
+        getBoundingClientRect: () => ({ top: 5 }),
+        appendChild(child) { child.parentNode = this; }
+    });
+    const container = makeNode();
+    let player = makeNode(), progressBar = makeNode(), observed = null, changed;
+    const body = { contains: node => node === container || node === player || node === progressBar };
+    const Handler = vm.runInNewContext(source.slice(source.indexOf('class SponsorBlockHandler'), source.indexOf('// When this global')) + '\nSponsorBlockHandler;', {
+        document: {
+            body, createElement: makeNode,
+            querySelector: selector => selector === 'ytlr-player-container' ? container :
+                selector === 'ytlr-player' ? player :
+                selector === 'ytlr-redux-connect-ytlr-progress-bar' || selector.includes('"slider"') ? progressBar : null
+        },
+        MutationObserver: class { constructor(fn) { changed = fn; } observe(target) { observed = target; } disconnect() {} },
+        console: { info() {} }, barTypes: {}
+    });
+    const handler = new Handler('synthetic');
+    handler.video = { duration: 100 };
+    handler.segments = [{ category: 'sponsor', segment: [10, 20] }];
+    handler.buildOverlay();
+    assert.equal(observed, container);
+    assert.equal(handler.segmentsoverlay.parentNode, progressBar);
+    // Replacing both ytlr-player and its progress bar must still remount markers.
+    player = makeNode(); progressBar = makeNode();
+    changed([{ target: container }]);
+    assert.equal(handler.segmentsoverlay.parentNode, progressBar);
+});

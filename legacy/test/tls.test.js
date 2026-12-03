@@ -683,3 +683,20 @@ test('setDiagnostics and inspect ignore unavailable NaCl module without throwing
         assert.deepEqual(Array.from(env.transport.inspect(true)), []);
     } finally { env.close(); }
 });
+
+test('NaCl postMessage failure during send releases slot and reports XHR error cleanly', async () => {
+    const env = setup();
+    try {
+        env.module.postMessage = () => { throw new TypeError('module gone'); };
+        const xhr = new env.win.XMLHttpRequest(), events = [];
+        xhr.onerror = () => events.push('error');
+        xhr.onloadend = () => events.push('loadend');
+        xhr.open('GET', 'https://www.youtube.com/synthetic');
+        assert.doesNotThrow(() => xhr.send());
+        assert.equal(env.transport.summary().active, 0);
+        assert.equal(env.transport.summary().failed, true);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        assert.deepEqual(events, ['error', 'loadend']);
+        assert.equal(xhr.readyState, 4);
+    } finally { env.close(); }
+});
