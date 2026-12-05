@@ -12,7 +12,9 @@ function PatchSettings(settingsObject) {
             }
         },
         t('settings.ttSettings.summary'),
-        'https://www.gstatic.com/ytlr/img/parent_code.png'
+        (window.__legacyDirect && typeof parent !== 'undefined' && parent && parent.__legacyTLS && typeof parent.__legacyTLS.proxyUrl === 'function')
+            ? parent.__legacyTLS.proxyUrl('https://www.gstatic.com/ytlr/img/parent_code.png')
+            : 'https://www.gstatic.com/ytlr/img/parent_code.png'
     )
 
     const tizenTubeCategory = SettingsCategory(

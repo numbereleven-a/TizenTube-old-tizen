@@ -8,7 +8,21 @@ const qrcodes = {};
 
 export default function modernUI(update, parameters) {
     const tls = window.__legacyDirect && parent.__legacyTLS ? parent.__legacyTLS.summary() : null;
-    const tlsStatus = tls ? t('legacyNetwork.status', { api: tls.api, video: tls.video }) : '';
+    const formatTls = value => value && value !== 'unknown' ? value : '—';
+    const formatProxyState = info => {
+        if (info.proxyMode === 'off') return t('legacyNetwork.proxyState.off');
+        if (!info.proxy) return t('legacyNetwork.proxyState.unavailable');
+        if (info.proxyMode === 'auto' && (!info.proxyPromoted || !info.proxyPromoted.length)) {
+            return t('legacyNetwork.proxyState.standby');
+        }
+        if (info.proxyTls && info.proxyTls !== 'unknown') return info.proxyTls;
+        return t('legacyNetwork.proxyState.standby');
+    };
+    const tlsStatus = tls ? t('legacyNetwork.status', {
+        api: formatTls(tls.api),
+        video: formatTls(tls.video),
+        proxy: formatProxyState(tls)
+    }) : '';
     const settings = [
         tls ? {
             name: t('cdnJournal.collect'), icon: 'SETTINGS', value: 'collectProblemCDNs'
@@ -30,10 +44,26 @@ export default function modernUI(update, parameters) {
             subtitle: tlsStatus,
             menuId: 'tt-tls-mode',
             menuHeader: { title: t('legacyNetwork.title'), subtitle: tlsStatus + ' · ' + t('legacyNetwork.scope') },
-            options: ['auto', '1.2', '1.3'].map(mode => ({
-                name: t('legacyNetwork.modes.' + mode.replace('.', '_')),
-                key: 'tlsMode', value: mode
-            }))
+            options: [
+                ...['auto', '1.2', '1.3'].map(mode => ({
+                    name: t('legacyNetwork.modes.' + mode.replace('.', '_')),
+                    key: 'tlsMode', value: mode
+                })),
+                {
+                    name: t('legacyNetwork.proxyAssets'),
+                    subtitle: t('legacyNetwork.proxyModes.' + configRead('proxyDomAssets')),
+                    value: null,
+                    menuId: 'tt-asset-proxy-mode',
+                    menuHeader: {
+                        title: t('legacyNetwork.proxyAssets'),
+                        subtitle: t('legacyNetwork.proxyAssetsDesc')
+                    },
+                    options: ['auto', 'on', 'off'].map(mode => ({
+                        name: t('legacyNetwork.proxyModes.' + mode),
+                        key: 'proxyDomAssets', value: mode
+                    }))
+                }
+            ]
         } : null,
         tls ? {
             name: t('legacyNetwork.indicators'),

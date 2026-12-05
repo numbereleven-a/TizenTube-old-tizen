@@ -246,6 +246,9 @@ class SponsorBlockHandler {
     if (this.segmentsoverlay) {
       this.observeOverlay();
       this.mountOverlay();
+    } else if (this.overlayPending && Number.isFinite(this.video.duration) && this.video.duration > 0) {
+      this.overlayPending = false;
+      this.buildOverlay();
     }
   }
 
@@ -257,9 +260,11 @@ class SponsorBlockHandler {
     }
 
     if (!this.video || !Number.isFinite(this.video.duration) || this.video.duration <= 0) {
+      this.overlayPending = true;
       console.info('No video duration yet');
       return;
     }
+    this.overlayPending = false;
 
     const videoDuration = this.video.duration;
     const slider = document.querySelector('div[idomkey="slider"]');
@@ -278,13 +283,15 @@ class SponsorBlockHandler {
     this.segmentsoverlay.style.setProperty('background-color', 'rgba(0, 0, 0, 0)', 'important');
     this.segmentsoverlay.style.setProperty('width', '72rem', 'important');
     this.segmentsoverlay.style.setProperty('left', '4rem', 'important');
+    this.segmentsoverlay.style.setProperty('pointer-events', 'none', 'important');
     const sliderRect = slider.getBoundingClientRect();
     if (!slider.classList.contains('ytLrProgressBarSlider')) {
       for (let i = 0; i < slider.classList.length; i++) {
         this.segmentsoverlay.classList.add(slider.classList[i]);
       }
-      this.segmentsoverlay.style.setProperty('height', `${sliderRect.height}px`, 'important');
-      this.segmentsoverlay.style.setProperty('bottom', `${sliderRect.bottom - sliderRect.top}px`, 'important');      
+      if (sliderRect.height > 0) {
+        this.segmentsoverlay.style.setProperty('height', `${sliderRect.height}px`, 'important');
+      }
     }
     this.segments.forEach((segment) => {
       const [start, end] = segment.segment;
@@ -321,8 +328,23 @@ class SponsorBlockHandler {
 
   observeOverlay() {
     if (!this.active || !this.observer) return;
-    // Observe a stable ancestor so replacing ytlr-player still remounts markers onto the new progress bar.
-    const root = document.querySelector('ytlr-player-container') || document.body;
+    // Observe the watch/controls ancestor that actually contains the progress bar (ytlr-player-container holds only the video element).
+    const progressBar = this.slider || document.querySelector('ytlr-redux-connect-ytlr-progress-bar');
+    const candidates = [
+      document.querySelector('ytlr-watch-page'),
+      document.querySelector('ytlr-watch-default'),
+      document.querySelector('ytlr-player-container')
+    ];
+    let root = null;
+    for (let i = 0; i < candidates.length; i++) {
+      const candidate = candidates[i];
+      if (!candidate) continue;
+      if (!progressBar || typeof candidate.contains !== 'function' || candidate.contains(progressBar)) {
+        root = candidate;
+        break;
+      }
+    }
+    if (!root) root = document.body;
     if (this.observedRoot === root && document.body.contains(root)) return;
     if (this.observedRoot) this.observer.disconnect();
     this.observedRoot = root;
@@ -332,6 +354,9 @@ class SponsorBlockHandler {
   mountOverlay() {
     this.slider = document.querySelector('ytlr-redux-connect-ytlr-progress-bar');
     if (!this.slider) return;
+    if (this.observedRoot && typeof this.observedRoot.contains === 'function' && !this.observedRoot.contains(this.slider)) {
+      this.observeOverlay();
+    }
     if (this.segmentsoverlay.parentNode !== this.slider) this.slider.appendChild(this.segmentsoverlay);
     this.positionOverlay();
   }
@@ -339,8 +364,24 @@ class SponsorBlockHandler {
   positionOverlay() {
     if (!this.active || !this.segmentsoverlay) return;
     const slider = document.querySelector('div[idomkey="slider"]');
-    if (slider && !document.querySelector('div[idomkey="Metadata-Section"]')) {
-      const top = `${slider.getBoundingClientRect().top}px`;
+    if (!slider) return;
+    const rect = slider.getBoundingClientRect();
+    const offsetParent = this.segmentsoverlay.offsetParent;
+    if (offsetParent && typeof offsetParent.getBoundingClientRect === 'function' && rect.width > 0 && rect.height > 0) {
+      const parentRect = offsetParent.getBoundingClientRect();
+      const left = `${Math.round(rect.left - parentRect.left)}px`;
+      const top = `${Math.round(rect.top - parentRect.top)}px`;
+      const width = `${Math.round(rect.width)}px`;
+      const height = `${Math.round(rect.height)}px`;
+      if (this.segmentsoverlay.style.left !== left) this.segmentsoverlay.style.setProperty('left', left, 'important');
+      if (this.segmentsoverlay.style.top !== top) this.segmentsoverlay.style.setProperty('top', top, 'important');
+      if (this.segmentsoverlay.style.width !== width) this.segmentsoverlay.style.setProperty('width', width, 'important');
+      if (this.segmentsoverlay.style.height !== height) this.segmentsoverlay.style.setProperty('height', height, 'important');
+      if (typeof this.segmentsoverlay.style.removeProperty === 'function') this.segmentsoverlay.style.removeProperty('bottom');
+      return;
+    }
+    if (!document.querySelector('div[idomkey="Metadata-Section"]')) {
+      const top = `${rect.top}px`;
       if (this.segmentsoverlay.style.top !== top) this.segmentsoverlay.style.setProperty('top', top, 'important');
     }
   }
@@ -519,6 +560,7 @@ class SponsorBlockHandler {
 
     clearTimeout(this.buildOverlayTimeout);
     this.buildOverlayTimeout = null;
+    this.overlayPending = false;
     if (this.positionOverlayHandler) window.removeEventListener('resize', this.positionOverlayHandler);
     if (this.attachVideoTimeout) {
       clearTimeout(this.attachVideoTimeout);

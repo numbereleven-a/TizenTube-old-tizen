@@ -31,7 +31,9 @@ function marker(title, start, duration, videoID, i) {
         thumbnailDetails: {
             thumbnails: [
                 {
-                    url: `https://i.ytimg.com/vi/${videoID}/hqdefault.jpg`,
+                    url: (window.__legacyDirect && typeof parent !== 'undefined' && parent && parent.__legacyTLS && typeof parent.__legacyTLS.proxyUrl === 'function')
+                        ? parent.__legacyTLS.proxyUrl(`https://i.ytimg.com/vi/${videoID}/hqdefault.jpg`)
+                        : `https://i.ytimg.com/vi/${videoID}/hqdefault.jpg`,
                     width: 320,
                     height: 180
                 }

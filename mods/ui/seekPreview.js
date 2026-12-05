@@ -15,10 +15,17 @@ if (window.__legacyDirect) {
                 if (window.__legacyLog) window.__legacyLog.record('seek.preview', 'Storyboard pattern unavailable');
                 return true;
             }
+            function proxyStoryboardUrl(url) {
+                if (typeof parent !== 'undefined' && parent && parent.__legacyTLS && typeof parent.__legacyTLS.proxyUrl === 'function') {
+                    return parent.__legacyTLS.proxyUrl(url);
+                }
+                return url;
+            }
             prototype.getStoryboardFrame = function () {
                 const frame = originalFrame.apply(this, arguments);
-                if (frame && /^file:\/\/i\.ytimg\.com\/sb\//i.test(frame.url)) {
-                    return Object.assign({}, frame, { url: frame.url.replace(/^file:/i, 'https:') });
+                if (frame && /^(?:file|https):\/\/i\.ytimg\.com\/sb\//i.test(frame.url)) {
+                    const nextUrl = proxyStoryboardUrl(frame.url.replace(/^file:/i, 'https:'));
+                    if (nextUrl !== frame.url) return Object.assign({}, frame, { url: nextUrl });
                 }
                 return frame;
             };
@@ -37,7 +44,11 @@ if (window.__legacyDirect) {
             }));
             // The first render may have happened before this observer ran.
             const thumb = element.querySelector('[idomkey="storyboard-thumb"]');
-            if (thumb) thumb.style.backgroundImage = thumb.style.backgroundImage.replace(/file:\/\/i\.ytimg\.com\/sb\//gi, 'https://i.ytimg.com/sb/');
+            if (thumb) {
+                thumb.style.backgroundImage = thumb.style.backgroundImage.replace(/(?:file|https):\/\/i\.ytimg\.com\/sb\/[^"')\s]*/gi, match =>
+                    proxyStoryboardUrl(match.replace(/^file:/i, 'https:'))
+                );
+            }
             const label = element.querySelector('[idomkey="time-label"]');
             if (label) label.textContent = instance.timeLabel;
             if (window.__legacyLog) window.__legacyLog.record('seek.preview', 'HTTPS storyboard and relative seek time enabled');

@@ -448,6 +448,12 @@ window.addEventListener('hashchange', () => {
   });
 });
 
+function proxyAssetUrl(url) {
+  return window.__legacyDirect && typeof parent !== 'undefined' && parent && parent.__legacyTLS && typeof parent.__legacyTLS.proxyUrl === 'function'
+    ? parent.__legacyTLS.proxyUrl(url)
+    : url;
+}
+
 function deArrowify(items) {
   for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
     const item = items[itemIndex];
@@ -474,13 +480,13 @@ function deArrowify(items) {
             item.tileRenderer ?
               item.tileRenderer.header.tileHeaderRenderer.thumbnail.thumbnails = [
                 {
-                  url: `https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=${videoID}&time=${mostVotedThumbnail.timestamp}`,
+                  url: proxyAssetUrl(`https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=${videoID}&time=${mostVotedThumbnail.timestamp}`),
                   width: 1280,
                   height: 640
                 }
               ] : item.lockupViewModel.contentImage.thumbnailViewModel.image.sources = [
                 {
-                  url: `https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=${videoID}&time=${mostVotedThumbnail.timestamp}`,
+                  url: proxyAssetUrl(`https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=${videoID}&time=${mostVotedThumbnail.timestamp}`),
                   width: 1280,
                   height: 640
                 }
@@ -504,13 +510,13 @@ function hqify(items) {
       const queryArgs = item.tileRenderer ? item.tileRenderer.header.tileHeaderRenderer.thumbnail.thumbnails[0].url.split('?')[1] : item.lockupViewModel.contentImage.thumbnailViewModel.image.sources[0].url.split('?')[1];
       item.tileRenderer ? item.tileRenderer.header.tileHeaderRenderer.thumbnail.thumbnails = [
         {
-          url: `https://i.ytimg.com/vi/${videoID}/sddefault.jpg${queryArgs ? `?${queryArgs}` : ''}`,
+          url: proxyAssetUrl(`https://i.ytimg.com/vi/${videoID}/sddefault.jpg${queryArgs ? `?${queryArgs}` : ''}`),
           width: 640,
           height: 480
         }
       ] : item.lockupViewModel.contentImage.thumbnailViewModel.image.sources = [
         {
-          url: `https://i.ytimg.com/vi/${videoID}/sddefault.jpg${queryArgs ? `?${queryArgs}` : ''}`,
+          url: proxyAssetUrl(`https://i.ytimg.com/vi/${videoID}/sddefault.jpg${queryArgs ? `?${queryArgs}` : ''}`),
           width: 640,
           height: 480
         }

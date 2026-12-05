@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.5.4
+
+### Network and thumbnails
+
+- Added an optional local loopback (`127.0.0.1`) HTTP-to-TLS proxy inside the NaCl module (`Mbed TLS 3.6.7`) for allowlisted YouTube thumbnails (`*.ytimg.com`), avatars (`*.ggpht.com`, `*.googleusercontent.com`), seek preview storyboards, stylesheets/scripts (`www.youtube.com/s/...`, `*.gstatic.com`), and DeArrow thumbnails (`dearrow-thumb.ajay.app`), with per-session random URL path authentication and automatic fallback if local server sockets are unavailable.
+- Added **Green -> TLS connection -> Thumbnails & scripts (NaCl)** with three modes: **Auto (only on TLS 1.2 failure)** (default), **Always (via NaCl TLS)**, and **Off**. Auto mode probes each asset host group once on demand and routes only failing hosts through NaCl TLS 1.3/1.2 while updating already visible thumbnails in place.
+- Retried transient pre-header TCP disconnects on read-only YouTube API requests (`browse`, `next`, `player`, `search`, `guide`) and capped local proxy upstream concurrency separately from XHR and media playback slots to prevent intermittent network errors while scrolling feeds.
+
+### Playback and UI
+
+- Fixed SponsorBlock progress bar segment markers disappearing on YouTube TV by observing `ytlr-watch-page` (the actual ancestor of the progress bar instead of `ytlr-player-container`), avoiding frozen `0px` overlay height when controls are initially hidden, and aligning markers relative to the visible slider.
+- Updated the **TLS connection** header to show negotiated NaCl API, video, and local proxy status cleanly without untranslated `unknown` placeholders.
+
 ## v2.5.3
 
 ### Playback and UI

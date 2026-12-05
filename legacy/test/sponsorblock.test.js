@@ -350,3 +350,67 @@ test('SponsorBlock remounts markers when ytlr-player is replaced inside ytlr-pla
     changed([{ target: container }]);
     assert.equal(handler.segmentsoverlay.parentNode, progressBar);
 });
+
+test('SponsorBlock observes ytlr-watch-page when progress bar is outside ytlr-player-container and avoids freezing 0px height', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../../mods/features/sponsorblock.js'), 'utf8');
+    const makeNode = (classes = []) => {
+        const props = {};
+        const list = classes.slice();
+        return {
+            style: {
+                props,
+                setProperty(k, v) { props[k] = v; this[k] = v; },
+                removeProperty(k) { delete props[k]; delete this[k]; }
+            },
+            classList: {
+                get length() { return list.length; },
+                add(...items) { items.forEach(item => { if (!list.includes(item)) list.push(item); }); },
+                contains: item => list.includes(item),
+                [Symbol.iterator]: () => list[Symbol.iterator]()
+            },
+            getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0, bottom: 0 }),
+            appendChild(child) { child.parentNode = this; }
+        };
+    };
+    const watchPage = makeNode();
+    const playerContainer = makeNode();
+    const controls = makeNode();
+    controls.getBoundingClientRect = () => ({ left: 0, top: 639, width: 1920, height: 240, bottom: 879 });
+    const progressBar = makeNode();
+    const slider = makeNode(['dySudf', 'MheVmd']);
+    // Expose index access on slider.classList to match DOMTokenList.
+    slider.classList[0] = 'dySudf'; slider.classList[1] = 'MheVmd';
+    watchPage.contains = node => node === progressBar || node === slider || node === controls;
+    playerContainer.contains = () => false;
+    let observed = null, changed;
+    const body = { contains: node => node === watchPage || node === playerContainer || node === progressBar || node === slider };
+    const Handler = vm.runInNewContext(source.slice(source.indexOf('class SponsorBlockHandler'), source.indexOf('// When this global')) + '\nSponsorBlockHandler;', {
+        document: {
+            body, createElement: () => makeNode(),
+            querySelector: selector => selector === 'ytlr-watch-page' ? watchPage :
+                selector === 'ytlr-player-container' ? playerContainer :
+                selector === 'ytlr-redux-connect-ytlr-progress-bar' ? progressBar :
+                selector === 'div[idomkey="slider"]' ? slider : null
+        },
+        MutationObserver: class { constructor(fn) { changed = fn; } observe(target) { observed = target; } disconnect() {} },
+        console: { info() {} }, barTypes: { intro: { color: '#00ffff', opacity: 0.7 } }
+    });
+    const handler = new Handler('synthetic');
+    handler.video = { duration: 100 };
+    handler.segments = [{ category: 'intro', segment: [0, 10] }];
+    handler.buildOverlay();
+    // Must observe watchPage (not playerContainer which excludes progressBar) and must not freeze 0px height.
+    assert.equal(observed, watchPage);
+    assert.equal(handler.segmentsoverlay.parentNode, progressBar);
+    assert.equal(handler.segmentsoverlay.style.props.height, undefined);
+    // When controls appear and idom detaches overlay, observer remounts and aligns it to the visible slider.
+    handler.segmentsoverlay.parentNode = null;
+    handler.segmentsoverlay.offsetParent = controls;
+    slider.getBoundingClientRect = () => ({ left: 96, top: 708, width: 1728, height: 12, bottom: 720 });
+    changed([{ target: watchPage }]);
+    assert.equal(handler.segmentsoverlay.parentNode, progressBar);
+    assert.equal(handler.segmentsoverlay.style.props.left, '96px');
+    assert.equal(handler.segmentsoverlay.style.props.top, '69px');
+    assert.equal(handler.segmentsoverlay.style.props.width, '1728px');
+    assert.equal(handler.segmentsoverlay.style.props.height, '12px');
+});

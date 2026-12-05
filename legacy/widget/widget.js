@@ -45,10 +45,24 @@
     window.__legacyReady = function (frame) {
         if (frame !== player.contentWindow || setup.style.display !== 'none') return;
         clearTimeout(bootTimer);
+        bootTimer = null;
+    };
+    window.__legacyScriptError = function (frame) {
+        if (frame !== player.contentWindow || setup.style.display !== 'none' || !bootTimer) return;
+        if (tlsTransport.promoteScriptsForAuto && tlsTransport.promoteScriptsForAuto()) {
+            log.record('page.script-retry', 'Reloading YouTube with NaCl script proxy');
+            setTimeout(function () { connect(); }, 0);
+        }
     };
     var tlsTransport = LegacyTLS.create(document.getElementById('tls-module'), log, function (info) {
-        document.getElementById('tls-summary').textContent = 'Mode: ' + info.mode + ' · Interface/API (NaCl): ' + info.api +
-            ' · Video (NaCl): ' + info.video + ' · System stack: unknown';
+        var apiTls = info.api && info.api !== 'unknown' ? info.api : '—';
+        var videoTls = info.video && info.video !== 'unknown' ? info.video : '—';
+        var proxyState = info.proxyMode === 'off' ? 'off' :
+            !info.proxy ? 'unavailable' :
+            info.proxyMode === 'auto' && (!info.proxyPromoted || !info.proxyPromoted.length) ? 'standby' :
+            info.proxyTls && info.proxyTls !== 'unknown' ? info.proxyTls : 'standby';
+        document.getElementById('tls-summary').textContent = 'Mode: ' + info.mode + ' · API (NaCl): ' + apiTls +
+            ' · Video (NaCl): ' + videoTls + ' · Proxy (NaCl): ' + proxyState;
     });
     window.__legacyTLS = tlsTransport;
     tlsTransport.install(window);
@@ -89,9 +103,15 @@
             pending = null; log.record('page.received', 'HTTP=200; bytes=' + xhr.responseText.length);
             showFeedback('Starting YouTube…');
             var html = xhr.responseText.replace(/\s(?:integrity|nonce|crossorigin)=(?:"[^"]*"|'[^']*')/gi, '');
+            if (typeof tlsTransport.rewriteHtml === 'function') html = tlsTransport.rewriteHtml(html);
             html = html.replace(/<head([^>]*)>/i, '$&<base href="https://www.youtube.com/tv"><style>[idomkey="lazy-debug-watermark"],.ZI6lfc{display:none!important}</style><link rel="stylesheet" href="' + widgetBase + 'player.css">' + script('logger.js') + script('frame.js') + '<script>parent.__legacyTLS.install(window);</script>' + script('compat.js'));
             html = html.replace(/<body([^>]*)>/i, '$&<script>if(window.ytcfg)ytcfg.set("USE_NET_AJAX_FOR_PING_TRANSPORT",true);</script>' + (mode === 'mods' ? script('userScript.js') : ''));
             bootTimer = setTimeout(function () {
+                if (tlsTransport.promoteScriptsForAuto && tlsTransport.promoteScriptsForAuto()) {
+                    log.record('page.boot-retry', 'Retrying startup with NaCl script proxy');
+                    connect();
+                    return;
+                }
                 menu(); status.textContent = 'YouTube did not start. Press Red / 1 for details.';
                 log.record('page.boot-timeout', 'YouTube application did not become ready');
             }, 35000);
@@ -108,6 +128,7 @@
     }
     function menu() {
         clearTimeout(bootTimer);
+        bootTimer = null;
         if (pending) { var xhr = pending; pending = null; xhr.abort(); }
         setup.style.display = 'block';
         showFeedback('');

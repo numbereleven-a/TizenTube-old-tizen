@@ -2,6 +2,11 @@
     'use strict';
     var CONFIG_KEY = 'ytaf-configuration';
     function validMode(value) { return value === '1.2' || value === '1.3' ? value : 'auto'; }
+    function validProxyMode(value) {
+        if (value === 'off' || value === false) return 'off';
+        if (value === 'on') return 'on';
+        return 'auto';
+    }
     function resolve(win, value, base) {
         value = String(value);
         if (base && !/^[a-z][a-z0-9+.-]*:/i.test(value)) {
@@ -14,6 +19,19 @@
         var a = win.document.createElement('a'); a.href = value; return a;
     }
     function category(url) { return /(^|\.)googlevideo\.com$/i.test(url.hostname) ? 'video' : 'api'; }
+    var ASSET_URL_PLAIN_RE = /(^|["'(\s])(?:https?:)?\/\/((?:[a-z0-9-]+\.)+(?:ytimg\.com|ggpht\.com|googleusercontent\.com|gstatic\.com)|dearrow-thumb\.ajay\.app)\//gi;
+    var ASSET_URL_ESCAPED_RE = /(^|["'(\s])(?:https?:)?\\\/\\\/((?:[a-z0-9-]+\.)+(?:ytimg\.com|ggpht\.com|googleusercontent\.com|gstatic\.com)|dearrow-thumb\.ajay\.app)\\\//gi;
+    var ASSET_SAMPLE_RE = /(?:^|["'(\s])https:(?:\/\/|\\\/\\\/)((?:[a-z0-9-]+\.)+(?:ytimg\.com|ggpht\.com|googleusercontent\.com|gstatic\.com)|dearrow-thumb\.ajay\.app)((?:\/|\\\/)(?:\\u0026|\\\/|[^"'\s)<>\\|])+)/gi;
+    function proxyGroup(host, pathname) {
+        host = String(host || '').toLowerCase();
+        pathname = String(pathname || '/');
+        if (host === 'dearrow-thumb.ajay.app') return 'dearrow';
+        if (/\.ytimg\.com$/.test(host)) return 'ytimg';
+        if (/\.(?:ggpht\.com|googleusercontent\.com)$/.test(host)) return 'ggpht';
+        if (/\.gstatic\.com$/.test(host)) return 'gstatic';
+        if (host === 'www.youtube.com' && pathname.indexOf('/s/') === 0) return 'youtube_s';
+        return '';
+    }
     function bytes(win, value, callback) {
         if (value === undefined || value === null) { callback(new root.ArrayBuffer(0)); return; }
         if (Object.prototype.toString.call(value) === '[object ArrayBuffer]') { callback(value); return; }
@@ -83,18 +101,119 @@
         var mediaActive = 0, otherActive = 0, backgroundActive = 0, pumpTimer = null;
         var stats = { api: {}, video: {}, errors: 0, completed: 0, bytes: 0 }, extendedDiagnostics = false, collectProblemCDNs = false;
         var last = { api: 'unknown', video: 'unknown' }, diagnostics = [], logDiagnosticReply = false, mediaKey = '', media = { video: 'unknown', audio: 'unknown' }, ciphers = { api: 'unknown', video: 'unknown', audio: 'unknown' }, lastNotice = '';
+        var proxy = { port: 0, secret: '', base: '', tls: 'unknown', completed: 0, errors: 0 };
+        var proxyMode = 'auto', promotedGroups = {}, probedGroups = {}, promoteListeners = [];
         try {
             var saved = JSON.parse(root.localStorage.getItem(CONFIG_KEY) || '{}');
             mode = validMode(saved.tlsMode);
             extendedDiagnostics = saved.extendedDiagnostics === true;
             collectProblemCDNs = saved.collectProblemCDNs === true;
+            proxyMode = validProxyMode(saved.proxyDomAssets);
             if (saved.tlsMode !== mode) { saved.tlsMode = mode; root.localStorage.setItem(CONFIG_KEY, JSON.stringify(saved)); }
         } catch (_) {}
         var journalStorage;
         try { journalStorage = root.localStorage; } catch (_) { /* Playback remains available without persistent storage. */ }
         var journal = root.LegacyCDNJournal.create(journalStorage, function () { notify(); }, function () { return Date.now(); });
+        function shouldProxy(host, pathname) {
+            if (proxyMode === 'off' || !proxy.base) return false;
+            var group = proxyGroup(host, pathname);
+            if (!group) return false;
+            return proxyMode === 'on' || !!promotedGroups[group];
+        }
+        function notifyPromote(group) {
+            promoteListeners.slice().forEach(function (fn) {
+                try { fn(group); } catch (_) {}
+            });
+        }
+        function promoteGroup(group, reason) {
+            if (!group || promotedGroups[group] || proxyMode === 'off') return false;
+            promotedGroups[group] = true;
+            probedGroups[group] = 'proxy';
+            log.record('tls.proxy-promote', 'group=' + group + '; reason=' + reason);
+            notify();
+            notifyPromote(group);
+            return true;
+        }
+        function createProbeImage() {
+            if (root.Image && (typeof root.Image === 'function' || typeof root.Image === 'object')) {
+                try { return new root.Image(); } catch (_) {}
+            }
+            return null;
+        }
+        function probeGroup(group, sampleUrl) {
+            if (proxyMode !== 'auto' || !proxy.base || !group || group === 'youtube_s' || probedGroups[group] || promotedGroups[group]) return;
+            if (!sampleUrl || sampleUrl.indexOf('$') >= 0) return;
+            var img = createProbeImage();
+            if (!img) return;
+            probedGroups[group] = 'probing';
+            var settled = false, timer = null;
+            function verifyWithNaCl(reason) {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer); timer = null;
+                img.onload = img.onerror = null;
+                try { img.src = ''; } catch (_) {}
+                if (proxyMode !== 'auto' || !proxy.base || promotedGroups[group]) return;
+                var verified = false, req = null;
+                var verifyTimer = setTimeout(function () {
+                    if (req) abort(req, 'probe-timeout');
+                    if (!verified && probedGroups[group] === 'probing') delete probedGroups[group];
+                }, 8000);
+                req = request('GET', sampleUrl, {}, new root.ArrayBuffer(0), function (m) {
+                    if (m.type === 'headers') {
+                        var ct = (m.headers && m.headers['content-type']) || '';
+                        verified = m.status === 200 && /^image\//i.test(ct);
+                    } else if (m.type === 'done' || m.type === 'error') {
+                        clearTimeout(verifyTimer);
+                        if (m.type === 'done' && verified && proxyMode === 'auto' && proxy.base) {
+                            promoteGroup(group, reason);
+                        } else if (probedGroups[group] === 'probing') {
+                            delete probedGroups[group];
+                        }
+                    }
+                });
+            }
+            img.onload = function () {
+                if (settled) return;
+                if (img.naturalWidth > 0) {
+                    settled = true; clearTimeout(timer); timer = null;
+                    img.onload = img.onerror = null;
+                    probedGroups[group] = 'direct';
+                    log.record('tls.proxy-probe', 'group=' + group + '; result=direct');
+                } else {
+                    verifyWithNaCl('direct-empty');
+                }
+            };
+            img.onerror = function () { verifyWithNaCl('direct-error'); };
+            timer = setTimeout(function () {
+                if (!settled && img.complete && img.naturalWidth > 0) {
+                    settled = true; img.onload = img.onerror = null;
+                    probedGroups[group] = 'direct';
+                    log.record('tls.proxy-probe', 'group=' + group + '; result=direct');
+                    return;
+                }
+                verifyWithNaCl('direct-timeout');
+            }, 2500);
+            img.src = sampleUrl;
+        }
+        function probeAssetSamples(input) {
+            if (proxyMode !== 'auto' || !proxy.base || !root.Image || typeof input !== 'string' || !input) return;
+            if (probedGroups.ytimg && probedGroups.ggpht && probedGroups.gstatic && probedGroups.dearrow) return;
+            ASSET_SAMPLE_RE.lastIndex = 0;
+            var match;
+            while ((match = ASSET_SAMPLE_RE.exec(input)) !== null) {
+                var host = match[1].toLowerCase();
+                var group = proxyGroup(host, '/');
+                if (!group || probedGroups[group] || promotedGroups[group]) continue;
+                var path = match[2].replace(/\\\//g, '/').replace(/\\u0026/gi, '&');
+                if (path.indexOf('$') >= 0) continue;
+                probeGroup(group, 'https://' + host + path);
+                if (probedGroups.ytimg && probedGroups.ggpht && probedGroups.gstatic && probedGroups.dearrow) break;
+            }
+        }
         function notify() {
-            var key = [mode, last.api, last.video, media.audio, ciphers.api, ciphers.video, ciphers.audio, ready, failed, collectProblemCDNs, journal.summary().revision].join('|');
+            var promotedKey = Object.keys(promotedGroups).sort().join(',');
+            var key = [mode, last.api, last.video, media.audio, ciphers.api, ciphers.video, ciphers.audio, ready, failed, collectProblemCDNs, journal.summary().revision, !!(proxyMode !== 'off' && proxy.base), proxyMode, promotedKey, proxy.tls].join('|');
             if (changed && key !== lastNotice) { lastNotice = key; changed(summary()); }
         }
         function summary() {
@@ -102,7 +221,50 @@
             return { mode: mode, api: last.api, video: last.video, system: 'unknown', active: active, queued: queue.length,
                 cdnProblems: cdn.count, cdnAddedAt: cdn.addedAt, cdnPersistent: cdn.persistent, cdnCollecting: collectProblemCDNs,
                 audio: media.audio, apiCipher: ciphers.api, videoCipher: ciphers.video, audioCipher: ciphers.audio,
+                proxy: !!(proxyMode !== 'off' && proxy.base), proxyMode: proxyMode, proxyPromoted: Object.keys(promotedGroups),
+                proxyTls: proxy.tls, proxyCompleted: proxy.completed, proxyErrors: proxy.errors,
                 completed: stats.completed, bytes: stats.bytes, errors: stats.errors, ready: ready, failed: failed };
+        }
+        function proxyUrl(url, base) {
+            if (proxyMode === 'off' || !proxy.base || !url) return url;
+            var value = String(url);
+            if (value.indexOf(proxy.base) === 0) return value;
+            var u;
+            try { u = resolve(root, value, base || 'https://www.youtube.com/tv'); } catch (_) { return value; }
+            if (u.protocol !== 'https:' || (u.port && u.port !== '443')) return value;
+            var host = String(u.hostname || '').toLowerCase();
+            var path = u.pathname ? (u.pathname.charAt(0) === '/' ? u.pathname : '/' + u.pathname) : '/';
+            if (!shouldProxy(host, path)) return value;
+            return proxy.base + host + path + (u.search || '');
+        }
+        function rewriteAssetUrls(input) {
+            if (proxyMode === 'off' || !proxy.base || typeof input !== 'string' || !input) return input;
+            if (proxyMode === 'auto') {
+                probeAssetSamples(input);
+                if (!promotedGroups.ytimg && !promotedGroups.ggpht && !promotedGroups.gstatic && !promotedGroups.dearrow) return input;
+            }
+            var escapedBase = proxy.base.replace(/\//g, '\\/');
+            return input
+                .replace(ASSET_URL_ESCAPED_RE, function (all, prefix, host) {
+                    var lower = host.toLowerCase();
+                    if (!shouldProxy(lower, '/')) return all;
+                    return prefix + escapedBase + lower + '\\/';
+                })
+                .replace(ASSET_URL_PLAIN_RE, function (all, prefix, host) {
+                    var lower = host.toLowerCase();
+                    if (!shouldProxy(lower, '/')) return all;
+                    return prefix + proxy.base + lower + '/';
+                });
+        }
+        function rewriteHtml(html) {
+            if (proxyMode === 'off' || !proxy.base || typeof html !== 'string' || !html) return html;
+            if (proxyMode === 'on' || promotedGroups.youtube_s) {
+                html = html.replace(/(<(?:script|link)\b[^>]*?\b(?:src|href)\s*=\s*)(["'])([^"']+)\2/gi, function (all, prefix, quote, value) {
+                    var rewritten = proxyUrl(value, 'https://www.youtube.com/tv');
+                    return rewritten !== value ? prefix + quote + rewritten + quote : all;
+                });
+            }
+            return rewriteAssetUrls(html);
         }
         function record(group, tls) {
             last[group] = tls;
@@ -179,6 +341,7 @@
             if (r.background) backgroundActive--;
         }
         function remove(r) {
+            if (r.retryTimer) { clearTimeout(r.retryTimer); r.retryTimer = null; }
             delete requests[r.id]; releaseSlot(r);
             queue = queue.filter(function (item) { return item !== r; });
             schedulePump();
@@ -228,6 +391,7 @@
         function moduleFailure(terminal, deferCallbacks) {
             crashed = crashed || terminal;
             clearTimeout(startTimer);
+            proxy.port = 0; proxy.secret = ''; proxy.base = '';
             if (failed) return;
             failed = true; ready = false; log.record('tls.module-error', 'NaCl transport unavailable');
             Object.keys(requests).forEach(function (id) {
@@ -245,6 +409,30 @@
             if (event.target && event.target !== module) return;
             var m = event.data;
             if (!m || typeof m !== 'object') return;
+            if (m.type === 'proxy-ready') {
+                if (proxyMode === 'off') {
+                    proxy.port = 0; proxy.secret = ''; proxy.base = '';
+                    postNative({ type: 'proxy-enable', enabled: false });
+                } else if (m.ok && m.port > 0 && typeof m.secret === 'string' && m.secret) {
+                    proxy.port = m.port; proxy.secret = m.secret;
+                    proxy.base = 'http://127.0.0.1:' + m.port + '/' + m.secret + '/https/';
+                    postNative({ type: 'proxy-mode', mode: mode });
+                    log.record('tls.proxy', 'ready; port=' + m.port + '; mode=' + proxyMode);
+                    if (proxyMode === 'on') notifyPromote('all');
+                } else {
+                    proxy.port = 0; proxy.secret = ''; proxy.base = '';
+                    log.record('tls.proxy', 'unavailable; code=' + m.code);
+                }
+                notify();
+                return;
+            }
+            if (m.type === 'proxy-stats') {
+                if (typeof m.completed === 'number') proxy.completed = m.completed;
+                if (typeof m.errors === 'number') proxy.errors = m.errors;
+                if (typeof m.tls === 'string' && m.tls) proxy.tls = m.tls.replace('TLSv', 'TLS ');
+                notify();
+                return;
+            }
             if (m.type === 'diagnostics') {
                 diagnostics = m.requests;
                 if (extendedDiagnostics && logDiagnosticReply) {
@@ -306,10 +494,31 @@
                 r.mediaSuccess = m.status === 200 || m.status === 206;
                 if (/^audio\//i.test(h['content-type'] || '')) r.mediaKind = 'audio';
             } else if (m.type === 'done' || m.type === 'error') {
-                if (m.type === 'error' && m.retryable && r.retries++ < 1) {
-                    trace(r, 'net.end', 'reason=retry; error=' + m.error); nativeTiming(m.diagnostic);
-                    log.record('tls.retry', r.group + '; safe fresh connection retry; mode=' + r.mode);
-                    requeue(r); return;
+                if (m.type === 'error') {
+                    var readOnlyYoutube = r.parsed.hostname === 'www.youtube.com' && (
+                        r.method === 'GET' ||
+                        (r.method === 'POST' && /^\/youtubei\/v1\/(?:browse|next|player|search|guide)$/.test(r.parsed.pathname))
+                    );
+                    var canRetry = !!m.retryable || (readOnlyYoutube && m.error === 'TCP read: -2' && !r.status && !r.received);
+                    var maxRetries = readOnlyYoutube && m.error === 'TCP read: -2' ? 3 : 1;
+                    if (canRetry && r.retries < maxRetries) {
+                        var retryDelay = r.retries === 0 ? 0 : (r.retries === 1 ? 250 : 750);
+                        r.retries++;
+                        trace(r, 'net.end', 'reason=retry; error=' + m.error); nativeTiming(m.diagnostic);
+                        log.record('tls.retry', r.group + '; safe fresh connection retry; mode=' + r.mode);
+                        if (retryDelay > 0) {
+                            releaseSlot(r);
+                            r.retryTimer = setTimeout(function () {
+                                r.retryTimer = null;
+                                if (!r.callback || requests[r.id] !== r) return;
+                                requeue(r);
+                            }, retryDelay);
+                            schedulePump();
+                        } else {
+                            requeue(r);
+                        }
+                        return;
+                    }
                 }
                 trace(r, 'net.end', 'reason=' + (m.error || 'done') + '; bytes=' + (r.received || 0) + '; status=' + (r.status || 0) + '; phase=' + (m.diagnostic ? m.diagnostic.phase : 'unknown'));
                 if (m.type === 'error') {
@@ -348,6 +557,7 @@
             var previous = module;
             clearTimeout(startTimer);
             failed = crashed = ready = false;
+            proxy.port = 0; proxy.secret = ''; proxy.base = ''; proxy.tls = 'unknown'; proxy.completed = 0; proxy.errors = 0;
             diagnostics = []; logDiagnosticReply = false;
             module = root.document.createElement('embed'); module.type = 'application/x-nacl'; module.src = 'tls-client.nmf';
             module.width = 1; module.height = 1;
@@ -357,6 +567,16 @@
             notify();
         }
         var api = { request: request, abort: abort, summary: summary, problemCDNs: journal,
+            proxyUrl: proxyUrl, rewriteAssetUrls: rewriteAssetUrls, rewriteHtml: rewriteHtml,
+            onProxyPromote: function (fn) {
+                if (typeof fn !== 'function') return function () {};
+                promoteListeners.push(fn);
+                return function () { promoteListeners = promoteListeners.filter(function (cb) { return cb !== fn; }); };
+            },
+            promoteScriptsForAuto: function () {
+                if (proxyMode !== 'auto' || !proxy.base || promotedGroups.youtube_s) return false;
+                return promoteGroup('youtube_s', 'script-error');
+            },
             restartFailedModule: function () { if (failed) startModule(); },
             setCDNCollection: function (value) {
                 collectProblemCDNs = value === true;
@@ -372,8 +592,24 @@
                 postNative({ type: 'diagnostic-setting', enabled: extendedDiagnostics });
                 log.record('diagnostics.mode', extendedDiagnostics ? 'extended' : 'basic');
             },
+            setAssetProxy: function (value) {
+                var next = validProxyMode(value);
+                proxyMode = next;
+                promotedGroups = {};
+                probedGroups = {};
+                if (proxyMode === 'off') {
+                    proxy.port = 0; proxy.secret = ''; proxy.base = '';
+                    postNative({ type: 'proxy-enable', enabled: false });
+                } else {
+                    if (!proxy.port) postNative({ type: 'proxy-enable', enabled: true, mode: mode });
+                    else postNative({ type: 'proxy-mode', mode: mode });
+                    if (proxyMode === 'on') notifyPromote('all');
+                }
+                notify(); log.record('tls.proxy-setting', proxyMode);
+            },
             setMode: function (value) {
                 mode = validMode(value);
+                if (proxy.port) postNative({ type: 'proxy-mode', mode: mode });
                 // Already-open connections retain their negotiated version until playback/reload creates new ones.
                 notify(); log.record('tls.mode', mode);
             },
@@ -464,6 +700,9 @@
             this._status = 0; this._statusText = ''; this._url = ''; this._native = null;
             var u = resolve(win, url);
             this._target = u.href;
+            this._rewriteAssets = u.protocol === 'https:' &&
+                (u.hostname === 'www.youtube.com' || u.hostname === 'youtubei.googleapis.com') &&
+                u.pathname.indexOf('/youtubei/v1/') === 0;
             if (u.protocol !== 'https:') {
                 if (u.protocol === 'http:') transport.system(category(u));
                 this._native = new NativeXHR(); var self = this;
@@ -597,6 +836,7 @@
             while (xhr._decodeIndex < xhr._chunks.length) parts.push(text(xhr._chunks[xhr._decodeIndex++], xhr._decoder, false));
             if (final) { parts.push(text(new root.ArrayBuffer(0), xhr._decoder, true)); xhr._textFinal = true; }
             xhr._text += parts.join('');
+            if (final && xhr._rewriteAssets) xhr._text = transport.rewriteAssetUrls(xhr._text);
             return xhr._text;
         }
         function responseText(xhr) {

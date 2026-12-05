@@ -16,7 +16,7 @@ The app runs entirely on the TV. It loads the YouTube TV interface directly and 
 | | |
 |---|---|
 | App name | TizenTube-old-tizen |
-| Package version | 2.5.3 |
+| Package version | 2.5.4 |
 | Upstream base | [TizenTube Standalone v2.1.1](https://github.com/reisxd/TizenTube/releases/tag/v2.1.1) |
 | License | GPL-3.0-only; see [LICENSE](LICENSE) and [third-party notices](legacy/THIRD_PARTY_NOTICES.txt) |
 | Release | [Download the installation package](https://github.com/numbereleven-a/TizenTube-old-tizen/releases/latest) |
@@ -26,7 +26,7 @@ The app runs entirely on the TV. It loads the YouTube TV interface directly and 
 
 The release ZIP contains an unsigned WGT. Sign it with a Samsung certificate profile that includes your TV's DUID before installation. Personal certificates and device-specific signatures are not included in the download.
 
-1. Download `TizenTube-old-tizen-v2.5.3.zip` from the [latest release](https://github.com/numbereleven-a/TizenTube-old-tizen/releases/latest) and extract `TizenTube-old-tizen-v2.5.3-resign-required.wgt`.
+1. Download `TizenTube-old-tizen-v2.5.4.zip` from the [latest release](https://github.com/numbereleven-a/TizenTube-old-tizen/releases/latest) and extract `TizenTube-old-tizen-v2.5.4-resign-required.wgt`.
 2. Install Tizen Studio with Samsung TV Extension and Certificate Manager.
 3. Enable Developer Mode, connect the TV, and create a Samsung certificate profile for it. See Samsung's [certificate guide](https://developer.samsung.com/smarttv/develop/getting-started/setting-up-sdk/creating-certificates.html) and [TV connection guide](https://developer.samsung.com/smarttv/develop/getting-started/using-sdk/tv-device.html).
 4. [Import the WGT as a Tizen project](https://developer.samsung.com/smarttv/develop/getting-started/creating-tv-applications/importing-tv-applications.html), select your certificate profile, and package it again.
@@ -79,7 +79,7 @@ The manifest's Tizen 2.4 minimum is an installation requirement, not proof of co
 
 On the tested setup, QR sign-in sometimes required a second attempt in the YouTube mobile app. That phone-side behavior has not been resolved. A connection failure opens diagnostics so the load can be retried manually.
 
-HTTPS API and MSE video requests use a bundled ARM NaCl module. Green -> Network / TLS offers Auto (default, TLS 1.2-1.3 negotiation), TLS 1.2 only, and TLS 1.3 only. TLS 1.3 playback has been tested on the Tizen 2.4 and Tizen 3 TVs listed above. Modes can be changed in settings; saved selections are retained. Forced modes permit only the selected TLS version. Certificate and hostname verification remain enabled in every mode. The negotiated version is shown separately for API and video. DOM resources use the system stack, whose TLS version is unknown. See the [TLS guide](legacy/README.md).
+HTTPS API and MSE video requests use a bundled ARM NaCl module. Green -> TLS connection offers Auto (default, TLS 1.2-1.3 negotiation), Force TLS 1.2, and Force TLS 1.3. TLS 1.3 playback has been tested on the Tizen 2.4 and Tizen 3 TVs listed above. Modes can be changed in settings; saved selections are retained. Forced modes permit only the selected TLS version. Certificate and hostname verification remain enabled in every mode. Under **Thumbnails & scripts (NaCl)**, a local loopback (`127.0.0.1`) proxy inside the NaCl module can also load allowlisted YouTube thumbnails, avatars, seek previews, and scripts over NaCl TLS when the built-in TV browser fails on TLS 1.2 (**Auto** by default, or **Always** / **Off**). The negotiated version is shown separately for API, video, and proxy. See the [TLS guide](legacy/README.md).
 
 ## Upstream project
 
@@ -96,10 +96,10 @@ npm --prefix legacy test
 npm --prefix legacy run build
 ```
 
-The build checks packaged JavaScript for ES5 compatibility and produces `artifacts/2.5.3/TizenTube-old-tizen-v2.5.3.zip`. Sign the staged widget with your own certificate profile:
+The build checks packaged JavaScript for ES5 compatibility and produces `artifacts/2.5.4/TizenTube-old-tizen-v2.5.4.zip`. Sign the staged widget with your own certificate profile:
 
 ```text
-tizen package -t wgt -s YOUR_CERTIFICATE_PROFILE -o artifacts/2.5.3/signed -- legacy/dist/widget-2.5.3
+tizen package -t wgt -s YOUR_CERTIFICATE_PROFILE -o artifacts/2.5.4/signed -- legacy/dist/widget-2.5.4
 ```
 
 The `legacy/widget` launcher is the released application. The older `standalone` and service sources are retained from upstream and are not included in this WGT.

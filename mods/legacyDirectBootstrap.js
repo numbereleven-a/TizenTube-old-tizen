@@ -121,6 +121,122 @@ XMLHttpRequest.prototype.send = function () {
         return send.apply(xhr, args);
     });
 };
+// Route dynamic DOM asset loads (scripts, styles, images) through the local NaCl TLS proxy when active.
+if (parent.__legacyTLS && typeof parent.__legacyTLS.proxyUrl === 'function') {
+    const proxyUrl = parent.__legacyTLS.proxyUrl;
+    const rewriteAssetUrls = parent.__legacyTLS.rewriteAssetUrls;
+    const nativeSetAttribute = Element.prototype.setAttribute;
+    const rewriteStyleBg = function (node) {
+        if (!node || node.nodeType !== 1 || !node.style) return;
+        const bi = node.style.backgroundImage;
+        if (!bi || bi.indexOf('url(') < 0 || bi.indexOf('127.0.0.1:') >= 0) return;
+        const nextBi = rewriteAssetUrls(bi);
+        if (nextBi !== bi) node.style.backgroundImage = nextBi;
+    };
+    const rewriteElementUrls = function (node) {
+        if (!node || node.nodeType !== 1) return;
+        const tag = node.tagName;
+        if (tag === 'SCRIPT' || tag === 'IMG') {
+            const src = node.getAttribute('src');
+            if (src) {
+                const next = proxyUrl(src);
+                if (next !== src) nativeSetAttribute.call(node, 'src', next);
+            }
+        } else if (tag === 'LINK') {
+            const href = node.getAttribute('href');
+            if (href) {
+                const next = proxyUrl(href);
+                if (next !== href) nativeSetAttribute.call(node, 'href', next);
+            }
+        }
+        rewriteStyleBg(node);
+    };
+    const rewriteSubtreeAssets = function (root) {
+        if (!root || root.nodeType !== 1) return;
+        rewriteElementUrls(root);
+        if (!root.firstElementChild || !root.querySelectorAll) return;
+        const styled = root.querySelectorAll('[style]');
+        for (let i = 0; i < styled.length; i++) rewriteStyleBg(styled[i]);
+        const imgs = root.querySelectorAll('img[src]');
+        for (let i = 0; i < imgs.length; i++) rewriteElementUrls(imgs[i]);
+    };
+    Element.prototype.setAttribute = function (name, value) {
+        const lower = String(name).toLowerCase();
+        const tag = this && this.tagName;
+        if (((lower === 'src' && (tag === 'SCRIPT' || tag === 'IMG')) || (lower === 'href' && tag === 'LINK')) && value) {
+            value = proxyUrl(String(value));
+        } else if (lower === 'style' && value && String(value).indexOf('url(') >= 0) {
+            value = rewriteAssetUrls(String(value));
+        }
+        return nativeSetAttribute.call(this, name, value);
+    };
+    const nativeAppendChild = Node.prototype.appendChild;
+    Node.prototype.appendChild = function (child) {
+        rewriteElementUrls(child);
+        return nativeAppendChild.call(this, child);
+    };
+    const nativeInsertBefore = Node.prototype.insertBefore;
+    Node.prototype.insertBefore = function (child, ref) {
+        rewriteElementUrls(child);
+        return nativeInsertBefore.call(this, child, ref);
+    };
+    if (window.CSSStyleDeclaration && CSSStyleDeclaration.prototype && typeof CSSStyleDeclaration.prototype.setProperty === 'function') {
+        const nativeSetProperty = CSSStyleDeclaration.prototype.setProperty;
+        CSSStyleDeclaration.prototype.setProperty = function (prop, value, priority) {
+            const lower = String(prop).toLowerCase();
+            if ((lower === 'background-image' || lower === 'background') && value && String(value).indexOf('url(') >= 0) {
+                value = rewriteAssetUrls(String(value));
+            }
+            return nativeSetProperty.call(this, prop, value, priority);
+        };
+    }
+    const ObserverCtor = window.MutationObserver || window.WebKitMutationObserver;
+    let assetObserver = null;
+    const ensureAssetObserver = function () {
+        if (assetObserver || !ObserverCtor || !document.documentElement) return;
+        assetObserver = new ObserverCtor(function (records) {
+            for (let i = 0; i < records.length; i++) {
+                const rec = records[i];
+                if (rec.type === 'attributes') {
+                    if (rec.attributeName === 'style') rewriteStyleBg(rec.target);
+                    else if (rec.attributeName === 'src') rewriteElementUrls(rec.target);
+                } else if (rec.type === 'childList' && rec.addedNodes) {
+                    for (let j = 0; j < rec.addedNodes.length; j++) {
+                        rewriteSubtreeAssets(rec.addedNodes[j]);
+                    }
+                }
+            }
+        });
+        assetObserver.observe(document.documentElement, {
+            attributes: true,
+            attributeFilter: ['style', 'src'],
+            childList: true,
+            subtree: true
+        });
+    };
+    const initialSummary = typeof parent.__legacyTLS.summary === 'function' ? parent.__legacyTLS.summary() : null;
+    if (initialSummary && initialSummary.proxy &&
+        (initialSummary.proxyMode === 'on' || (initialSummary.proxyPromoted && initialSummary.proxyPromoted.length > 0))) {
+        ensureAssetObserver();
+    }
+    let unsubPromote = null;
+    if (typeof parent.__legacyTLS.onProxyPromote === 'function') {
+        unsubPromote = parent.__legacyTLS.onProxyPromote(function () {
+            try {
+                ensureAssetObserver();
+                rewriteSubtreeAssets(document.documentElement);
+            } catch (_) {}
+        });
+    }
+    window.addEventListener('unload', function () {
+        if (unsubPromote) unsubPromote();
+        if (assetObserver) {
+            assetObserver.disconnect();
+            assetObserver = null;
+        }
+    });
+}
+
 // YouTube uses the newer options-object overload; 2016 WebKit accepts a string.
 [window].forEach(function (target) {
     const native = target.__legacyNativePostMessage || target.postMessage;

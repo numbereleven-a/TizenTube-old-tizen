@@ -26,6 +26,7 @@
 #include "psa/crypto.h"
 #include "zlib.h"
 #include "ca_roots.h"
+#include "local_proxy.h"
 
 extern "C" mbedtls_ms_time_t mbedtls_ms_time(void) {
     return static_cast<mbedtls_ms_time_t>(pp::Module::Get()->core()->GetTimeTicks() * 1000);
@@ -71,10 +72,14 @@ class Transport;
 class Request {
 public:
     Request(Transport* owner, const pp::VarDictionary& message);
+    Request(Transport* owner, const ProxyRequestSpec& spec, RequestSink* sink);
     ~Request();
     void Begin();
     void Finish(const std::string& error);
     void Prepare(const pp::VarDictionary& message);
+    void Prepare(const ProxyRequestSpec& spec, RequestSink* sink);
+    void ClearSink() { sink_ = NULL; }
+    bool is_proxy() const { return is_proxy_; }
     bool reusable() const { return reusable_; }
     std::string key() const { return Lower(host_) + ":" + Decimal(port_) + "|" + mode_; }
     pp::VarDictionary Diagnostics() const {
@@ -100,6 +105,10 @@ public:
 private:
     enum Operation { Handshake, WriteRequest, ReadResponse };
     Transport* owner_;
+    RequestSink* sink_;
+    bool is_proxy_;
+    uint64_t max_bytes_;
+    int timeout_ms_;
     pp::CompletionCallbackFactory<Request> callbacks_;
     pp::HostResolver resolver_;
     pp::TCPSocket socket_;
@@ -152,10 +161,24 @@ private:
     static int Send(void* context, const unsigned char* bytes, size_t length);
     static int Receive(void* context, unsigned char* bytes, size_t length);
 };
-class Transport : public pp::Instance {
+class Transport : public pp::Instance, public ProxyHost {
 public:
-    explicit Transport(PP_Instance instance) : pp::Instance(instance), callbacks_(this) { mbedtls_x509_crt_init(&roots_); for (auto& config : configs_) mbedtls_ssl_config_init(&config); }
-    ~Transport() override { callbacks_.CancelAll(); requests_.clear(); idle_.clear(); sessions_.clear(); for (auto& config : configs_) mbedtls_ssl_config_free(&config); mbedtls_x509_crt_free(&roots_); }
+    explicit Transport(PP_Instance instance)
+        : pp::Instance(instance), callbacks_(this), proxy_(this), proxy_mode_("auto"), next_proxy_id_(1) {
+        mbedtls_x509_crt_init(&roots_);
+        for (auto& config : configs_) mbedtls_ssl_config_init(&config);
+    }
+    ~Transport() override {
+        callbacks_.CancelAll();
+        proxy_.Stop();
+        proxy_requests_.clear();
+        proxy_idle_.clear();
+        requests_.clear();
+        idle_.clear();
+        sessions_.clear();
+        for (auto& config : configs_) mbedtls_ssl_config_free(&config);
+        mbedtls_x509_crt_free(&roots_);
+    }
     bool Init(uint32_t, const char*[], const char*[]) override {
         int code = psa_crypto_init() == PSA_SUCCESS ? mbedtls_x509_crt_parse(&roots_, ca_roots, sizeof(ca_roots)) : -1;
         if (!pp::HostResolver::IsAvailable() || !pp::TCPSocket::IsAvailable()) code = -2;
@@ -169,6 +192,7 @@ public:
             mbedtls_ssl_conf_tls13_enable_signal_new_session_tickets(&configs_[i], MBEDTLS_SSL_TLS1_3_SIGNAL_NEW_SESSION_TICKETS_ENABLED);
         }
         pp::VarDictionary m; m.Set("type", "ready"); m.Set("ok", code == 0); m.Set("code", code); PostMessage(m);
+        if (code == 0) proxy_.Start();
         return code == 0;
     }
     void HandleMessage(const pp::Var& value) override {
@@ -176,6 +200,33 @@ public:
         pp::VarDictionary m(value);
         if (!m.Get("type").is_string()) return;
         const std::string type = m.Get("type").AsString();
+        if (type == "proxy-mode") {
+            if (m.Get("mode").is_string()) {
+                const std::string next = m.Get("mode").AsString();
+                if ((next == "auto" || next == "1.2" || next == "1.3") && next != proxy_mode_) {
+                    proxy_mode_ = next;
+                    proxy_idle_.clear();
+                }
+            }
+            return;
+        }
+        if (type == "proxy-enable") {
+            if (m.Get("mode").is_string()) {
+                const std::string next = m.Get("mode").AsString();
+                if ((next == "auto" || next == "1.2" || next == "1.3") && next != proxy_mode_) {
+                    proxy_mode_ = next;
+                    proxy_idle_.clear();
+                }
+            }
+            const bool enabled = m.Get("enabled").is_bool() && m.Get("enabled").AsBool();
+            if (!enabled) {
+                proxy_.Stop();
+                proxy_idle_.clear();
+            } else if (!proxy_.running()) {
+                proxy_.Start();
+            }
+            return;
+        }
         if (type == "diagnostic-setting") {
             if (m.Get("enabled").is_bool() && !m.Get("enabled").AsBool()) for (auto& entry : requests_) entry.second->DisableDiagnostics();
             return;
@@ -223,7 +274,7 @@ public:
         return it->second.address;
     }
     void RememberAddress(const std::string& key, const pp::NetAddress& address) {
-        if (dns_.size() >= 32 && dns_.find(key) == dns_.end()) {
+        if (dns_.size() >= 48 && dns_.find(key) == dns_.end()) {
             auto oldest = dns_.begin();
             for (auto it = dns_.begin(); it != dns_.end(); ++it) if (it->second.at < oldest->second.at) oldest = it;
             dns_.erase(oldest);
@@ -246,7 +297,7 @@ public:
         if (mbedtls_ssl_get_verify_result(ssl) != 0) return;
         std::unique_ptr<Session> session(new Session());
         if (mbedtls_ssl_get_session(ssl, &session->value)) return;
-        if (sessions_.size() >= 32 && sessions_.find(key) == sessions_.end()) {
+        if (sessions_.size() >= 48 && sessions_.find(key) == sessions_.end()) {
             auto oldest = sessions_.begin();
             for (auto it = sessions_.begin(); it != sessions_.end(); ++it) if (it->second->at < oldest->second->at) oldest = it;
             sessions_.erase(oldest);
@@ -254,8 +305,43 @@ public:
         sessions_[key] = std::move(session);
     }
     void Retire(int id) { pp::Module::Get()->core()->CallOnMainThread(0, callbacks_.NewCallback(&Transport::Remove, id)); }
+    void RetireProxy(int id) { pp::Module::Get()->core()->CallOnMainThread(0, callbacks_.NewCallback(&Transport::RemoveProxy, id)); }
+    pp::Instance* instance() override { return this; }
+    std::string proxy_mode() const override { return proxy_mode_; }
+    int StartProxyRequest(const ProxyRequestSpec& input_spec, RequestSink* sink) override {
+        if (proxy_requests_.size() >= 8) return 0;
+        ProxyRequestSpec spec = input_spec;
+        spec.id = next_proxy_id_++;
+        const std::string key = Lower(spec.host) + ":" + Decimal(spec.port) + "|" + spec.mode;
+        const double now = pp::Module::Get()->core()->GetTimeTicks();
+        for (auto it = proxy_idle_.begin(); it != proxy_idle_.end();) {
+            if (now - it->at > 20) it = proxy_idle_.erase(it); else ++it;
+        }
+        const bool can_reuse = !spec.fresh && (spec.method == "GET" || spec.method == "HEAD");
+        for (auto it = proxy_idle_.begin(); can_reuse && it != proxy_idle_.end(); ++it) {
+            if (it->request->key() == key) {
+                proxy_requests_[spec.id] = std::move(it->request);
+                proxy_idle_.erase(it);
+                proxy_requests_[spec.id]->Prepare(spec, sink);
+                break;
+            }
+        }
+        if (!proxy_requests_[spec.id]) proxy_requests_[spec.id].reset(new Request(this, spec, sink));
+        proxy_requests_[spec.id]->Begin();
+        return spec.id;
+    }
+    void AbortProxyRequest(int id) override {
+        auto it = proxy_requests_.find(id);
+        if (it != proxy_requests_.end()) {
+            it->second->ClearSink();
+            it->second->Finish("abort");
+        }
+    }
 private:
     pp::CompletionCallbackFactory<Transport> callbacks_;
+    LocalProxy proxy_;
+    std::string proxy_mode_;
+    int next_proxy_id_;
     mbedtls_x509_crt roots_;
     mbedtls_ssl_config configs_[3];
     struct AddressEntry { pp::NetAddress address; double at; };
@@ -264,7 +350,9 @@ private:
     std::map<std::string, AddressEntry> dns_;
     std::map<std::string, std::unique_ptr<Session>> sessions_;
     std::vector<Idle> idle_;
+    std::vector<Idle> proxy_idle_;
     std::map<int, std::unique_ptr<Request>> requests_;
+    std::map<int, std::unique_ptr<Request>> proxy_requests_;
     void Remove(int32_t, int id) {
         auto it = requests_.find(id); if (it == requests_.end()) return;
         if (it->second->reusable()) {
@@ -273,9 +361,19 @@ private:
         }
         requests_.erase(it);
     }
+    void RemoveProxy(int32_t, int id) {
+        auto it = proxy_requests_.find(id); if (it == proxy_requests_.end()) return;
+        it->second->ClearSink();
+        if (it->second->reusable()) {
+            if (proxy_idle_.size() >= 4) proxy_idle_.erase(proxy_idle_.begin());
+            proxy_idle_.push_back({std::move(it->second), pp::Module::Get()->core()->GetTimeTicks()});
+        }
+        proxy_requests_.erase(it);
+    }
 };
 Request::Request(Transport* owner, const pp::VarDictionary& m)
-    : owner_(owner), callbacks_(this), gzip_(false), gzip_done_(false), retryable_(false), id_(m.Get("id").AsInt()), port_(m.Get("port").AsInt()), operation_(Handshake),
+    : owner_(owner), sink_(NULL), is_proxy_(false), max_bytes_(64 * 1024 * 1024), timeout_ms_(120000),
+      callbacks_(this), gzip_(false), gzip_done_(false), retryable_(false), id_(m.Get("id").AsInt()), port_(m.Get("port").AsInt()), operation_(Handshake),
       done_(false), write_pending_(false), read_pending_(false), flush_scheduled_(false), read_ready_(false),
       headers_done_(false), chunked_(false), has_length_(false), chunk_end_(false), read_result_(0),
       read_call_(0), read_size_(0), request_offset_(0), wire_offset_(0), incoming_offset_(0), remaining_(0), chunk_remaining_(0), received_(0), chunk_state_(0),
@@ -283,8 +381,61 @@ Request::Request(Transport* owner, const pp::VarDictionary& m)
     mbedtls_ssl_init(&ssl_); reusable_ = false; reused_ = false;
     Prepare(m);
 }
+Request::Request(Transport* owner, const ProxyRequestSpec& spec, RequestSink* sink)
+    : owner_(owner), sink_(sink), is_proxy_(true), max_bytes_(spec.max_bytes), timeout_ms_(spec.timeout_ms),
+      callbacks_(this), gzip_(false), gzip_done_(false), retryable_(false), id_(spec.id), port_(spec.port), operation_(Handshake),
+      done_(false), write_pending_(false), read_pending_(false), flush_scheduled_(false), read_ready_(false),
+      headers_done_(false), chunked_(false), has_length_(false), chunk_end_(false), read_result_(0),
+      read_call_(0), read_size_(0), request_offset_(0), wire_offset_(0), incoming_offset_(0), remaining_(0), chunk_remaining_(0), received_(0), chunk_state_(0),
+      host_(spec.host), method_(spec.method), mode_(spec.mode) {
+    mbedtls_ssl_init(&ssl_); reusable_ = false; reused_ = false;
+    Prepare(spec, sink);
+}
+void Request::Prepare(const ProxyRequestSpec& spec, RequestSink* sink) {
+    if (gzip_) inflateEnd(&inflater_);
+    sink_ = sink; is_proxy_ = true; max_bytes_ = spec.max_bytes; timeout_ms_ = spec.timeout_ms;
+    gzip_ = gzip_done_ = retryable_ = false;
+    reused_ = reusable_; reusable_ = false;
+    id_ = spec.id; port_ = spec.port;
+    diagnostics_ = false; trace_id_ = 0; itag_ = 0; track_ = "proxy"; endpoint_ = "proxy";
+    host_ = spec.host; method_ = spec.method; mode_ = spec.mode; media_ = false;
+    done_ = headers_done_ = chunked_ = has_length_ = chunk_end_ = false;
+    request_offset_ = remaining_ = chunk_remaining_ = received_ = chunk_state_ = 0;
+    operation_ = reused_ ? WriteRequest : Handshake;
+    response_.clear(); request_.clear(); output_.clear();
+    started_ = pp::Module::Get()->core()->GetTimeTicks();
+    phase_ = reused_ ? SendPhase : DnsPhase;
+    phase_started_ = last_read_at_ = started_;
+    memset(phase_ms_, 0, sizeof(phase_ms_));
+    wire_received_ = wire_sent_ = 0; read_completions_ = tickets_ = 0;
+    read_call_ = read_size_ = 0;
+    memset(&inflater_, 0, sizeof(inflater_));
+    const std::string& path = spec.path;
+    const std::string& headers = spec.headers;
+    if (host_.empty() || host_.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != std::string::npos ||
+        port_ < 1 || port_ > 65535 || path.empty() || path[0] != '/' || path.find_first_of("\r\n ") != std::string::npos ||
+        (method_ != "GET" && method_ != "HEAD") ||
+        (mode_ != "auto" && mode_ != "1.2" && mode_ != "1.3")) return;
+    std::string safe_headers;
+    size_t at = 0;
+    while (at < headers.size()) {
+        size_t end = headers.find("\r\n", at), colon = headers.find(':', at);
+        if (end == std::string::npos || colon == std::string::npos || colon >= end) return;
+        std::string name = headers.substr(at, colon - at), value = headers.substr(colon + 1, end - colon - 1);
+        if (name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-.^_`|~") != std::string::npos ||
+            value.find_first_of("\r\n") != std::string::npos) return;
+        std::string lower = Lower(name);
+        if (lower != "host" && lower != "connection" && lower != "content-length" && lower != "transfer-encoding" && lower != "accept-encoding" && lower != "expect")
+            safe_headers += name + ":" + value + "\r\n";
+        at = end + 2;
+    }
+    if (safe_headers.size() > 8192) return;
+    request_ = method_ + " " + path + " HTTP/1.1\r\nHost: " + host_ + (port_ == 443 ? "" : ":" + Decimal(port_)) +
+        "\r\nConnection: keep-alive\r\nAccept-Encoding: gzip\r\n" + safe_headers + "\r\n";
+}
 void Request::Prepare(const pp::VarDictionary& m) {
     if (gzip_) inflateEnd(&inflater_);
+    sink_ = NULL; is_proxy_ = false; max_bytes_ = 64 * 1024 * 1024; timeout_ms_ = 120000;
     gzip_ = gzip_done_ = retryable_ = false;
     reused_ = reusable_; reusable_ = false;
     id_ = m.Get("id").AsInt(); port_ = m.Get("port").AsInt();
@@ -337,7 +488,7 @@ void Request::Prepare(const pp::VarDictionary& m) {
 Request::~Request() { callbacks_.CancelAll(); socket_.Close(); if (gzip_) inflateEnd(&inflater_); mbedtls_ssl_free(&ssl_); }
 void Request::Begin() {
     if (request_.empty()) { Finish("Invalid HTTP request"); return; }
-    pp::Module::Get()->core()->CallOnMainThread(120000, callbacks_.NewCallback(&Request::Timeout));
+    pp::Module::Get()->core()->CallOnMainThread(timeout_ms_, callbacks_.NewCallback(&Request::Timeout));
     if (reused_) { ReportTls(true); Drive(); return; }
     pp::NetAddress cached = owner_->Address(Lower(host_) + ":" + Decimal(port_));
     if (!cached.is_null()) { Connect(cached); return; }
@@ -372,9 +523,15 @@ void Request::Connected(int32_t code) {
     Drive();
 }
 void Request::ReportTls(bool reused) {
+    const bool verified = mbedtls_ssl_get_verify_result(&ssl_) == 0;
+    if (is_proxy_) {
+        if (!verified) { Finish("Certificate verification failed"); return; }
+        if (sink_) sink_->OnTls(mbedtls_ssl_get_version(&ssl_), mbedtls_ssl_get_ciphersuite(&ssl_), verified, reused);
+        return;
+    }
     pp::VarDictionary m; m.Set("type", "tls"); m.Set("id", id_); m.Set("tls", mbedtls_ssl_get_version(&ssl_));
     m.Set("cipher", mbedtls_ssl_get_ciphersuite(&ssl_));
-    m.Set("verified", mbedtls_ssl_get_verify_result(&ssl_) == 0); m.Set("reused", reused);
+    m.Set("verified", verified); m.Set("reused", reused);
     m.Set("handshakeMs", reused ? 0 : (pp::Module::Get()->core()->GetTimeTicks() - handshake_started_) * 1000);
     if (diagnostics_) m.Set("diagnostic", Diagnostics());
     owner_->PostMessage(m);
@@ -477,7 +634,11 @@ bool Request::Body(const char* data, size_t length) {
 }
 bool Request::Output(const char* data, size_t length) {
     received_ += length;
-    if (received_ > 64 * 1024 * 1024) { Finish("Response exceeds 64 MiB; use media ranges"); return false; }
+    if (received_ > max_bytes_) { Finish("Response exceeds size limit"); return false; }
+    if (is_proxy_) {
+        if (sink_) sink_->OnData(data, length);
+        return true;
+    }
     output_.insert(output_.end(), data, data + length);
     if (output_.size() >= (media_ ? 262144 : 32768)) Flush();
     return true;
@@ -491,6 +652,12 @@ void Request::Finish(const std::string& error) {
         wire_queue_.empty() && wire_offset_ == outgoing_.size() && response_.empty();
     done_ = true; callbacks_.CancelAll(); if (!reusable_) socket_.Close();
     request_.clear();
+    if (is_proxy_) {
+        RequestSink* s = sink_; sink_ = NULL;
+        if (s) s->OnFinish(final_error, retryable_);
+        owner_->RetireProxy(id_);
+        return;
+    }
     if (final_error.empty()) Flush();
     pp::VarDictionary m; m.Set("type", final_error.empty() ? "done" : "error"); m.Set("id", id_);
     if (diagnostics_) m.Set("diagnostic", Diagnostics());
@@ -536,6 +703,11 @@ bool Request::ParseHeaders(const std::string& h) {
     if (encoding == "gzip" && !empty) {
         if (inflateInit2(&inflater_, 16 + MAX_WBITS) != Z_OK) { Finish("Gzip initialization failed"); return false; }
         gzip_ = true;
+    }
+    if (is_proxy_) {
+        if (sink_) sink_->OnHeaders(static_cast<int>(status), Trim(h.substr(12, h.find("\r\n") - 12)), fields);
+        if (empty) { Finish(""); return false; }
+        return true;
     }
     std::string exposed_headers;
     for (const auto& field : fields) {

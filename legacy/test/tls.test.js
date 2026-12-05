@@ -700,3 +700,167 @@ test('NaCl postMessage failure during send releases slot and reports XHR error c
         assert.equal(xhr.readyState, 4);
     } finally { env.close(); }
 });
+
+test('Local TLS proxy supports Auto per-host promotion, Always, and Off modes while hiding secret', () => {
+    const env = setup();
+    try {
+        // Before proxy-ready: passthrough fallback.
+        assert.equal(env.transport.proxyUrl('https://i.ytimg.com/vi/abc/hqdefault.jpg'), 'https://i.ytimg.com/vi/abc/hqdefault.jpg');
+        assert.equal(env.transport.summary().proxy, false);
+        assert.equal(env.transport.summary().proxyMode, 'auto');
+
+        env.message({ type: 'proxy-ready', ok: true, port: 45123, secret: 'deadbeef01234567' });
+        assert.equal(env.transport.summary().proxy, true);
+        assert.equal(JSON.stringify(env.transport.summary()).includes('deadbeef'), false);
+        assert.equal(JSON.stringify(env.log.read()).includes('deadbeef'), false);
+
+        const base = 'http://127.0.0.1:45123/deadbeef01234567/https/';
+
+        // In Auto mode before any probe fails, URLs stay direct.
+        assert.equal(env.transport.proxyUrl('https://i.ytimg.com/vi/abc/hqdefault.jpg'), 'https://i.ytimg.com/vi/abc/hqdefault.jpg');
+        assert.equal(env.transport.proxyUrl('/s/player/abc/base.js'), '/s/player/abc/base.js');
+
+        // Auto probe: gstatic succeeds directly; ytimg fails directly and passes NaCl image verification -> promotes ONLY ytimg.
+        const probedImages = [];
+        env.win.Image = class MockImage {
+            constructor() { this.naturalWidth = 0; this.complete = false; this._src = ''; }
+            get src() { return this._src; }
+            set src(v) {
+                this._src = v;
+                if (!v) return;
+                probedImages.push({ img: this, url: v });
+            }
+        };
+        const promoted = [];
+        const unsub = env.transport.onProxyPromote(g => promoted.push(g));
+        const sampleJson = '{"a":"https://www.gstatic.com/icon.png","b":"https://i.ytimg.com/vi/abc/hqdefault.jpg?sqp=1\\u0026rs=2"}';
+        assert.equal(env.transport.rewriteAssetUrls(sampleJson), sampleJson);
+        assert.equal(probedImages.length, 2);
+
+        const gstaticProbe = probedImages.find(p => p.url.includes('www.gstatic.com'));
+        const ytimgProbe = probedImages.find(p => p.url.includes('i.ytimg.com'));
+        assert.equal(ytimgProbe.url, 'https://i.ytimg.com/vi/abc/hqdefault.jpg?sqp=1&rs=2');
+
+        gstaticProbe.img.naturalWidth = 32; gstaticProbe.img.complete = true; gstaticProbe.img.onload();
+        ytimgProbe.img.onerror();
+        const verifyReq = env.sent.filter(m => m.type === 'request').at(-1);
+        assert.equal(verifyReq.host, 'i.ytimg.com');
+        env.message({ type: 'headers', id: verifyReq.id, status: 200, headers: 'content-type: image/jpeg\r\n' });
+        env.message({ type: 'done', id: verifyReq.id });
+
+        assert.deepEqual(promoted, ['ytimg']);
+        assert.deepEqual(Array.from(env.transport.summary().proxyPromoted), ['ytimg']);
+        assert.equal(env.transport.proxyUrl('https://i.ytimg.com/vi/abc/hqdefault.jpg?sqp=1'), base + 'i.ytimg.com/vi/abc/hqdefault.jpg?sqp=1');
+        assert.equal(env.transport.proxyUrl('https://www.gstatic.com/icon.png'), 'https://www.gstatic.com/icon.png');
+
+        // Auto script fallback promotes youtube_s once.
+        assert.equal(env.transport.promoteScriptsForAuto(), true);
+        assert.equal(env.transport.promoteScriptsForAuto(), false);
+        assert.equal(env.transport.proxyUrl('/s/player/abc/base.js'), base + 'www.youtube.com/s/player/abc/base.js');
+        unsub();
+
+        // Always ('on') mode proxies all allowlisted assets and HTML scripts immediately.
+        env.transport.setAssetProxy('on');
+        assert.equal(env.transport.summary().proxyMode, 'on');
+        assert.equal(env.transport.proxyUrl('https://www.gstatic.com/icon.png'), base + 'www.gstatic.com/icon.png');
+        assert.equal(env.transport.proxyUrl('https://www.youtube.com/watch?v=123'), 'https://www.youtube.com/watch?v=123');
+        assert.equal(env.transport.proxyUrl('https://rr1.googlevideo.com/videoplayback?id=1'), 'https://rr1.googlevideo.com/videoplayback?id=1');
+        assert.equal(env.transport.proxyUrl('https://static.doubleclick.net/instream/ad_status.js'), 'https://static.doubleclick.net/instream/ad_status.js');
+
+        const html = '<script src="/s/player/x/base.js"></script><script src="https://static.doubleclick.net/a.js"></script><link rel="stylesheet" href="/s/_/kabuki/a.css"><div style="background-image:url(https://i.ytimg.com/vi/x/0.jpg)"></div>';
+        const rewrittenHtml = env.transport.rewriteHtml(html);
+        assert.ok(rewrittenHtml.includes('src="' + base + 'www.youtube.com/s/player/x/base.js"'));
+        assert.ok(rewrittenHtml.includes('src="https://static.doubleclick.net/a.js"'));
+        assert.ok(rewrittenHtml.includes('href="' + base + 'www.youtube.com/s/_/kabuki/a.css"'));
+        assert.ok(rewrittenHtml.includes('url(' + base + 'i.ytimg.com/vi/x/0.jpg)'));
+        assert.equal(env.transport.rewriteHtml(rewrittenHtml), rewrittenHtml);
+
+        // JSON response on /youtubei/v1/ rewrites plain + escaped asset URLs without touching googlevideo/API URLs.
+        const xhr = new env.win.XMLHttpRequest();
+        xhr.open('POST', 'https://www.youtube.com/youtubei/v1/browse');
+        xhr.send('{}');
+        const id = env.sent.filter(m => m.type === 'request').at(-1).id;
+        env.message({ type: 'headers', id, status: 200, headers: 'content-type: application/json\r\n' });
+        const payload = JSON.stringify({
+            thumb: 'https://i.ytimg.com/vi/a/hqdefault.jpg?sqp=1',
+            avatar: 'https://yt3.ggpht.com/ytc/abc=s88',
+            media: 'https://rr1.googlevideo.com/videoplayback?id=1',
+            spec: 'https://i.ytimg.com/sb/a/storyboard3_L$L/$N.jpg?sqp=1|48#27'
+        }).replace('https://yt3.ggpht.com/ytc/', 'https:\\/\\/yt3.ggpht.com\\/ytc\\/');
+        const buf = Buffer.from(payload);
+        env.message({ type: 'data', id, body: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) });
+        env.message({ type: 'done', id });
+        const parsed = JSON.parse(xhr.responseText);
+        assert.equal(parsed.thumb, base + 'i.ytimg.com/vi/a/hqdefault.jpg?sqp=1');
+        assert.equal(parsed.avatar, base + 'yt3.ggpht.com/ytc/abc=s88');
+        assert.equal(parsed.media, 'https://rr1.googlevideo.com/videoplayback?id=1');
+        assert.equal(parsed.spec, base + 'i.ytimg.com/sb/a/storyboard3_L$L/$N.jpg?sqp=1|48#27');
+
+        env.message({ type: 'proxy-stats', completed: 5, errors: 0, tls: 'TLSv1.3' });
+        assert.equal(env.transport.summary().proxyTls, 'TLS 1.3');
+        assert.equal(env.transport.summary().proxyCompleted, 5);
+
+        // Off mode stops native listener and restores direct URLs; switching back to auto restarts it.
+        env.transport.setAssetProxy('off');
+        assert.equal(env.transport.summary().proxy, false);
+        assert.equal(env.transport.summary().proxyMode, 'off');
+        assert.equal(env.transport.proxyUrl('https://i.ytimg.com/vi/abc/hqdefault.jpg'), 'https://i.ytimg.com/vi/abc/hqdefault.jpg');
+        assert.deepEqual({ ...env.sent.at(-1) }, { type: 'proxy-enable', enabled: false });
+
+        env.transport.setAssetProxy('auto');
+        assert.equal(env.transport.summary().proxyMode, 'auto');
+        assert.deepEqual({ ...env.sent.at(-1) }, { type: 'proxy-enable', enabled: true, mode: 'auto' });
+    } finally { env.close(); }
+});
+
+test('Read-only YouTube GET/browse retries TCP read -2 before headers while mutations do not', async () => {
+    const env = setup();
+    try {
+        const reqs = () => env.sent.filter(m => m.type === 'request');
+
+        // Read-only POST /youtubei/v1/browse retries TCP read -2 before headers even when retryable=false.
+        const browse = new env.win.XMLHttpRequest();
+        let browseLoaded = false;
+        browse.onload = () => { browseLoaded = true; };
+        browse.open('POST', 'https://www.youtube.com/youtubei/v1/browse');
+        browse.send('{}');
+        assert.equal(reqs().length, 1);
+
+        env.message({ type: 'error', id: reqs().at(-1).id, error: 'TCP read: -2', retryable: false });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        assert.equal(reqs().length, 2);
+
+        env.message({ type: 'error', id: reqs().at(-1).id, error: 'TCP read: -2', retryable: false });
+        await new Promise(resolve => setTimeout(resolve, 320));
+        assert.equal(reqs().length, 3);
+
+        const thirdId = reqs().at(-1).id;
+        env.message({ type: 'headers', id: thirdId, status: 200, headers: '' });
+        env.message({ type: 'done', id: thirdId });
+        assert.equal(browseLoaded, true);
+
+        // Mutation POST must NOT retry when retryable=false.
+        const mut = new env.win.XMLHttpRequest();
+        let mutFailed = false;
+        mut.onerror = () => { mutFailed = true; };
+        mut.open('POST', 'https://www.youtube.com/youtubei/v1/browse/edit_playlist');
+        mut.send('{}');
+        const beforeMut = reqs().length;
+        env.message({ type: 'error', id: reqs().at(-1).id, error: 'TCP read: -2', retryable: false });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        assert.equal(mutFailed, true);
+        assert.equal(reqs().length, beforeMut);
+
+        // Aborting during backoff cancels the pending retry timer.
+        const xhr2 = new env.win.XMLHttpRequest();
+        xhr2.open('GET', 'https://www.youtube.com/tv');
+        xhr2.send();
+        const beforeAbort = reqs().length;
+        env.message({ type: 'error', id: reqs().at(-1).id, error: 'TCP read: -2', retryable: true });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        env.message({ type: 'error', id: reqs().at(-1).id, error: 'TCP read: -2', retryable: true });
+        xhr2.abort();
+        await new Promise(resolve => setTimeout(resolve, 320));
+        assert.equal(reqs().length, beforeAbort + 1);
+    } finally { env.close(); }
+});

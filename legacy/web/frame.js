@@ -20,7 +20,13 @@
         if (event.reason && event.reason.stack) log.record('promise.stack', event.reason.stack);
     });
     window.addEventListener('error', function (event) {
-        if (event.target && event.target !== window) log.record('resource.error', event.target.tagName || 'unknown');
+        if (event.target && event.target !== window) {
+            log.record('resource.error', event.target.tagName || 'unknown');
+            if (event.target.tagName === 'SCRIPT' && /^https:\/\/www\.youtube\.com\/s\//i.test(event.target.src || '') &&
+                parent !== window && parent.__legacyScriptError) {
+                parent.__legacyScriptError(window);
+            }
+        }
     }, true);
     function diagnosticKey(event) {
         var key = event.keyCode;
