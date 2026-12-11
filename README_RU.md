@@ -105,3 +105,18 @@ tizen package -t wgt -s YOUR_CERTIFICATE_PROFILE -o artifacts/2.5.4/signed -- le
 Релиз собирается из загрузчика `legacy/widget`. Старые каталоги `standalone` и исходники сервисов сохранены из upstream и в этот WGT не включены.
 
 [![Downloads](https://img.shields.io/github/downloads/numbereleven-a/TizenTube-old-tizen/total?label=Downloads)](https://github.com/numbereleven-a/TizenTube-old-tizen/releases)
+
+## ☕ Поддержать разработку
+
+Если проект оказался полезен, вы можете поддержать его дальнейшее развитие.
+
+- **Boosty** — [boosty.to/numbereleven](https://boosty.to/numbereleven)
+- **Telegram Wallet** — USDT в сети TON
+
+![QR-код кошелька TON](.github/assets/TON.png)
+
+~~~
+UQCPR4mSZ_FgQ54Ng-0pHg8ZuBA3OtPQFccw9CKCyFGWBPFU
+~~~
+
+Спасибо за поддержку!
