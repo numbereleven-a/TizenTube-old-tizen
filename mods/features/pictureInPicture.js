@@ -44,6 +44,8 @@ function enablePip() {
     const ytlrPlayerContainer = document.querySelector('ytlr-player-container');
     if (!videoElement || !ytlrPlayer || !ytlrPlayerContainer || !PlayerService?.loadedPlaybackConfig?.watchEndpoint) return;
     const timestamp = Math.floor(videoElement.currentTime);
+    const videoId = PlayerService.loadedPlaybackConfig.watchEndpoint.videoId;
+    const stillCurrent = () => window.isPipPlaying && PlayerService.loadedPlaybackConfig?.watchEndpoint?.videoId === videoId;
     let entered = false;
 
     const observer = new MutationObserver((mutations) => {
@@ -57,7 +59,7 @@ function enablePip() {
                 let cancelled = false;
 
                 function setStyles() {
-                    if (cancelled || !window.isPipPlaying) return;
+                    if (cancelled || !stillCurrent()) return;
                     ytlrPlayerContainer.style.zIndex = '10';
                     ytlrPlayer.style.display = 'block';
                     ytlrPlayer.style.backgroundColor = 'rgba(0,0,0,0)';
@@ -68,7 +70,7 @@ function enablePip() {
 
                 function onPipEnter() {
                     videoElement.removeEventListener('play', onPipEnter);
-                    if (cancelled || !window.isPipPlaying) return;
+                    if (cancelled || !stillCurrent()) return;
                     videoElement.style.removeProperty('inset');
                     const pipWidth = window.innerWidth / 3.5;
                     const pipHeight = window.innerHeight / 3.5;
@@ -86,7 +88,7 @@ function enablePip() {
 
                 setTimeout(() => {
                     const config = PlayerService?.loadedPlaybackConfig;
-                    if (!config?.watchEndpoint) {
+                    if (!config?.watchEndpoint || !stillCurrent()) {
                         cancelled = true;
                         clearTimeout(styleTimer);
                         videoElement.removeEventListener('play', onPipEnter);

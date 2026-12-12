@@ -322,7 +322,6 @@ class SponsorBlockHandler {
         this.positionOverlay();
       }
     });
-    this.observeOverlay();
     this.mountOverlay();
   }
 
@@ -345,18 +344,23 @@ class SponsorBlockHandler {
       }
     }
     if (!root) root = document.body;
-    if (this.observedRoot === root && document.body.contains(root)) return;
+    if (this.observedRoot === root) return;
     if (this.observedRoot) this.observer.disconnect();
     this.observedRoot = root;
+    // A replacement of the watch page itself is only visible from its parents.
+    for (let node = root; node && node !== document.body && node.parentNode; node = node.parentNode) {
+      this.observer.observe(node.parentNode, { childList: true });
+    }
     this.observer.observe(root, { childList: true, subtree: true });
   }
 
   mountOverlay() {
+    const previous = this.slider;
     this.slider = document.querySelector('ytlr-redux-connect-ytlr-progress-bar');
-    if (!this.slider) return;
-    if (this.observedRoot && typeof this.observedRoot.contains === 'function' && !this.observedRoot.contains(this.slider)) {
+    if (!this.observedRoot || previous !== this.slider || !document.body.contains(this.observedRoot)) {
       this.observeOverlay();
     }
+    if (!this.slider) return;
     if (this.segmentsoverlay.parentNode !== this.slider) this.slider.appendChild(this.segmentsoverlay);
     this.positionOverlay();
   }

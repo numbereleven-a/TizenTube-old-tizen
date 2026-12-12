@@ -23,7 +23,7 @@ if (window.__legacyDirect) {
             }
             prototype.getStoryboardFrame = function () {
                 const frame = originalFrame.apply(this, arguments);
-                if (frame && /^(?:file|https):\/\/i\.ytimg\.com\/sb\//i.test(frame.url)) {
+                if (frame && /^(?:(?:file|https):\/\/|http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]+\/https\/)i\.ytimg\.com\/sb\//i.test(frame.url)) {
                     const nextUrl = proxyStoryboardUrl(frame.url.replace(/^file:/i, 'https:'));
                     if (nextUrl !== frame.url) return Object.assign({}, frame, { url: nextUrl });
                 }
@@ -45,7 +45,7 @@ if (window.__legacyDirect) {
             // The first render may have happened before this observer ran.
             const thumb = element.querySelector('[idomkey="storyboard-thumb"]');
             if (thumb) {
-                thumb.style.backgroundImage = thumb.style.backgroundImage.replace(/(?:file|https):\/\/i\.ytimg\.com\/sb\/[^"')\s]*/gi, match =>
+                thumb.style.backgroundImage = thumb.style.backgroundImage.replace(/(?:(?:file|https):\/\/|http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]+\/https\/)i\.ytimg\.com\/sb\/[^"')\s]*/gi, match =>
                     proxyStoryboardUrl(match.replace(/^file:/i, 'https:'))
                 );
             }

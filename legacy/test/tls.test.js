@@ -28,6 +28,7 @@ function setup(mode = 'auto', options = { extendedDiagnostics: true }) {
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../web/tls-transport.js'), 'utf8'), { window: win, Date: options.Date || Date, setTimeout(callback, ms) {
         if (options.timerSchedules) options.timerSchedules.push(ms);
         if (ms === 30000 && options.startupDeadline) options.startupDeadline(callback);
+        if (ms === 8000 && options.probeDeadline) options.probeDeadline(callback);
         const t = setTimeout(() => { timers.delete(t); callback(); }, ms); timers.add(t); return t;
     }, clearTimeout(t) { clearTimeout(t); timers.delete(t); } });
     const transport = win.LegacyTLS.create(container, log);
@@ -701,6 +702,55 @@ test('NaCl postMessage failure during send releases slot and reports XHR error c
     } finally { env.close(); }
 });
 
+test('A lost module cannot strand cancelled, timed out or redirected requests', async () => {
+    const env = setup();
+    try {
+        const events = [];
+        const requests = ['abort', 'timeout', 'error'].map(type => {
+            const xhr = new env.win.XMLHttpRequest();
+            xhr.open('GET', 'https://www.youtube.com/synthetic');
+            xhr['on' + type] = () => events.push(type);
+            if (type === 'timeout') xhr.timeout = 1;
+            xhr.send();
+            return xhr;
+        });
+        const id = env.sent.at(-1).id;
+        env.module.postMessage = () => { throw new TypeError('module gone'); };
+        requests[0].abort();
+        await new Promise(resolve => setTimeout(resolve, 10));
+        assert.equal(env.transport.summary().active, 1);
+        env.message({ type: 'headers', id, status: 302, headers: 'Location: /new\r\n' });
+        await new Promise(resolve => setTimeout(resolve, 10));
+        assert.equal(env.transport.summary().active, 0);
+        assert.deepEqual(events, ['abort', 'timeout', 'error']);
+    } finally { env.close(); }
+});
+
+test('Auto probes skip non-images and retry when the image body stalls after headers', () => {
+    let deadline;
+    const env = setup('auto', { probeDeadline: fn => { deadline = fn; } });
+    try {
+        const images = [];
+        env.win.Image = class { constructor() { images.push(this); } };
+        env.message({ type: 'proxy-ready', ok: true, port: 45123, secret: 'deadbeef01234567' });
+        const html = '<link href="https://www.gstatic.com/a.css?v=1"><img src="https://www.gstatic.com/b.jpg">';
+        env.transport.rewriteAssetUrls(html);
+        assert.equal(images[0].src, 'https://www.gstatic.com/b.jpg');
+        images[0].onerror();
+        const id = env.sent.at(-1).id;
+        env.message({ type: 'headers', id, status: 200, headers: 'content-type: image/jpeg\r\n' });
+        deadline();
+        assert.equal(env.transport.summary().active, 0);
+        env.transport.rewriteAssetUrls(html);
+        assert.equal(images.length, 2);
+        env.transport.setAssetProxy('off');
+        env.transport.setAssetProxy('auto');
+        env.message({ type: 'proxy-ready', ok: true, port: 45124, secret: 'abcdef0123456789' });
+        images[1].onerror();
+        assert.equal(env.transport.summary().active, 0);
+    } finally { env.close(); }
+});
+
 test('Local TLS proxy supports Auto per-host promotion, Always, and Off modes while hiding secret', () => {
     const env = setup();
     try {
@@ -804,12 +854,18 @@ test('Local TLS proxy supports Auto per-host promotion, Always, and Off modes wh
         env.transport.setAssetProxy('off');
         assert.equal(env.transport.summary().proxy, false);
         assert.equal(env.transport.summary().proxyMode, 'off');
+        assert.equal(env.transport.proxyUrl(parsed.thumb), JSON.parse(payload).thumb);
+        assert.deepEqual(JSON.parse(env.transport.rewriteAssetUrls(xhr.responseText)), JSON.parse(payload));
+        assert.equal(env.transport.rewriteAssetUrls('url(' + parsed.spec + ')'), 'url(' + JSON.parse(payload).spec + ')');
         assert.equal(env.transport.proxyUrl('https://i.ytimg.com/vi/abc/hqdefault.jpg'), 'https://i.ytimg.com/vi/abc/hqdefault.jpg');
         assert.deepEqual({ ...env.sent.at(-1) }, { type: 'proxy-enable', enabled: false });
 
         env.transport.setAssetProxy('auto');
         assert.equal(env.transport.summary().proxyMode, 'auto');
         assert.deepEqual({ ...env.sent.at(-1) }, { type: 'proxy-enable', enabled: true, mode: 'auto' });
+        env.message({ type: 'proxy-ready', ok: true, port: 45124, secret: 'abcdef0123456789' });
+        env.transport.setAssetProxy('on');
+        assert.equal(env.transport.proxyUrl(parsed.thumb), 'http://127.0.0.1:45124/abcdef0123456789/https/i.ytimg.com/vi/a/hqdefault.jpg?sqp=1');
     } finally { env.close(); }
 });
 
@@ -850,6 +906,34 @@ test('Read-only YouTube GET/browse retries TCP read -2 before headers while muta
         await new Promise(resolve => setTimeout(resolve, 20));
         assert.equal(mutFailed, true);
         assert.equal(reqs().length, beforeMut);
+
+        // Read-only settings/account endpoints retry pre-header TCP write/truncated drops, while set_setting does not.
+        const getSet = new env.win.XMLHttpRequest();
+        let getSetLoaded = false;
+        getSet.onload = () => { getSetLoaded = true; };
+        getSet.open('POST', 'https://www.youtube.com/youtubei/v1/get_setting');
+        getSet.send('{}');
+        const beforeGetSet = reqs().length;
+        env.message({ type: 'error', id: reqs().at(-1).id, error: 'TCP write: -2', retryable: false });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        assert.equal(reqs().length, beforeGetSet + 1);
+        env.message({ type: 'error', id: reqs().at(-1).id, error: 'Truncated HTTP response', retryable: false });
+        await new Promise(resolve => setTimeout(resolve, 320));
+        assert.equal(reqs().length, beforeGetSet + 2);
+        env.message({ type: 'headers', id: reqs().at(-1).id, status: 200, headers: '' });
+        env.message({ type: 'done', id: reqs().at(-1).id });
+        assert.equal(getSetLoaded, true);
+
+        const setSet = new env.win.XMLHttpRequest();
+        let setSetFailed = false;
+        setSet.onerror = () => { setSetFailed = true; };
+        setSet.open('POST', 'https://www.youtube.com/youtubei/v1/account/set_setting');
+        setSet.send('{}');
+        const beforeSetSet = reqs().length;
+        env.message({ type: 'error', id: reqs().at(-1).id, error: 'TCP write: -2', retryable: false });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        assert.equal(setSetFailed, true);
+        assert.equal(reqs().length, beforeSetSet);
 
         // Aborting during backoff cancels the pending retry timer.
         const xhr2 = new env.win.XMLHttpRequest();

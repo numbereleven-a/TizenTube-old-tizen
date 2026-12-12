@@ -21,6 +21,12 @@
     "storageError": "Не удалось сохранить журнал в память ТВ",
     "reasons": { "dns": "Ошибка DNS", "tcp": "Ошибка TCP", "tls": "Ошибка TLS", "timeout": "Таймаут запроса", "truncated": "Неполный ответ", "tls-wait": "Долгое ожидание завершения TLS", "response-wait": "Долгое ожидание заголовков ответа" }
   },
+  "about": {
+    "title": "О приложении",
+    "description": "Исходный код и поддержка разработки",
+    "support": "Поддержать разработку",
+    "network": "USDT (Tether) в сети TON"
+  },
   "legacyNetwork": {
     "extendedDiagnostics": "Расширенная диагностика",
     "proxyAssets": "Превью и скрипты (NaCl)",

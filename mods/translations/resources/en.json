@@ -21,6 +21,12 @@
     "storageError": "Journal could not be saved to TV storage",
     "reasons": { "dns": "DNS error", "tcp": "TCP error", "tls": "TLS error", "timeout": "Request timeout", "truncated": "Incomplete response", "tls-wait": "Long wait before TLS completion", "response-wait": "Long wait for response headers" }
   },
+  "about": {
+    "title": "About",
+    "description": "Source code and ways to support development",
+    "support": "Support development",
+    "network": "USDT (Tether) on the TON network"
+  },
   "legacyNetwork": {
     "extendedDiagnostics": "Extended diagnostics",
     "proxyAssets": "Thumbnails & scripts (NaCl)",

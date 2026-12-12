@@ -29,6 +29,12 @@
             "response-wait": "Espera longa pelos cabeçalhos da resposta"
         }
     },
+    "about": {
+        "title": "Sobre o aplicativo",
+        "description": "Código-fonte e formas de apoiar o desenvolvimento",
+        "support": "Apoiar o desenvolvimento",
+        "network": "USDT (Tether) na rede TON"
+    },
     "legacyNetwork": {
         "extendedDiagnostics": "Diagnóstico detalhado",
         "proxyAssets": "Miniaturas e scripts (NaCl)",

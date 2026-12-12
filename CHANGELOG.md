@@ -1,5 +1,19 @@
 # Changelog
 
+## v2.5.5
+
+### Network and thumbnails
+
+- Released pending requests when the NaCl module stops responding to cancellation or redirects.
+- Refreshed cached thumbnail and seek preview URLs when switching proxy modes.
+- Allowed Auto mode to retry stalled image checks, skipped scripts, stylesheets and fonts during image detection, probed direct YouTube TLS on startup so blocked scripts switch to the NaCl proxy within 6 seconds without false reloads on high-latency links, and raised local proxy timeouts (`45s` upstream / `60s` connection) for large lazy scripts.
+- Expanded pre-header transient TCP drop retries to additional read-only YouTube endpoints (`get_setting`, `get_watch`, `config`, `account_menu`, `accounts_list`, `reel_item_watch`) and pre-header `TCP write`/`connect`/truncated drops.
+
+### Playback and settings
+
+- Restored SponsorBlock markers when YouTube replaces the watch page.
+- Prevented Mini Player from applying the previous video's position to a newly selected video.
+
 ## v2.5.4
 
 ### Network and thumbnails

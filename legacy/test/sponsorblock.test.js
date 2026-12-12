@@ -372,11 +372,11 @@ test('SponsorBlock observes ytlr-watch-page when progress bar is outside ytlr-pl
             appendChild(child) { child.parentNode = this; }
         };
     };
-    const watchPage = makeNode();
+    let watchPage = makeNode();
     const playerContainer = makeNode();
     const controls = makeNode();
     controls.getBoundingClientRect = () => ({ left: 0, top: 639, width: 1920, height: 240, bottom: 879 });
-    const progressBar = makeNode();
+    let progressBar = makeNode();
     const slider = makeNode(['dySudf', 'MheVmd']);
     // Expose index access on slider.classList to match DOMTokenList.
     slider.classList[0] = 'dySudf'; slider.classList[1] = 'MheVmd';
@@ -384,6 +384,8 @@ test('SponsorBlock observes ytlr-watch-page when progress bar is outside ytlr-pl
     playerContainer.contains = () => false;
     let observed = null, changed;
     const body = { contains: node => node === watchPage || node === playerContainer || node === progressBar || node === slider };
+    watchPage.parentNode = body;
+    const targets = new Set();
     const Handler = vm.runInNewContext(source.slice(source.indexOf('class SponsorBlockHandler'), source.indexOf('// When this global')) + '\nSponsorBlockHandler;', {
         document: {
             body, createElement: () => makeNode(),
@@ -392,7 +394,7 @@ test('SponsorBlock observes ytlr-watch-page when progress bar is outside ytlr-pl
                 selector === 'ytlr-redux-connect-ytlr-progress-bar' ? progressBar :
                 selector === 'div[idomkey="slider"]' ? slider : null
         },
-        MutationObserver: class { constructor(fn) { changed = fn; } observe(target) { observed = target; } disconnect() {} },
+        MutationObserver: class { constructor(fn) { changed = fn; } observe(target) { targets.add(target); observed = target; } disconnect() { targets.clear(); } },
         console: { info() {} }, barTypes: { intro: { color: '#00ffff', opacity: 0.7 } }
     });
     const handler = new Handler('synthetic');
@@ -413,4 +415,12 @@ test('SponsorBlock observes ytlr-watch-page when progress bar is outside ytlr-pl
     assert.equal(handler.segmentsoverlay.style.props.top, '69px');
     assert.equal(handler.segmentsoverlay.style.props.width, '1728px');
     assert.equal(handler.segmentsoverlay.style.props.height, '12px');
+    assert.ok(targets.has(body));
+    watchPage = makeNode();
+    watchPage.parentNode = body;
+    progressBar = makeNode();
+    watchPage.contains = node => node === progressBar;
+    changed([{ target: body }]);
+    assert.equal(observed, watchPage);
+    assert.equal(handler.segmentsoverlay.parentNode, progressBar);
 });

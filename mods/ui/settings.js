@@ -3,8 +3,56 @@ import { showModal, buttonItem, overlayPanelItemListRenderer, overlayMessageRend
 import qrcode from 'qrcode-npm';
 import { t } from 'i18next';
 import resolveCommand from '../resolveCommand.js';
+import { version } from '../../legacy/package.json';
 
 const qrcodes = {};
+const appName = 'TizenTube-old-tizen v' + version;
+const wallet = 'UQCPR4mSZ_FgQ54Ng-0pHg8ZuBA3OtPQFccw9CKCyFGWBPFU';
+
+function qrOption({ name, link, subtitle, message }) {
+    return {
+        name, subtitle, icon: 'OPEN_IN_NEW', value: null,
+        options: { title: name, subtitle: message ? subtitle : link, link, message }
+    };
+}
+
+function qrContent(option) {
+    // Generate only the selected code. Both projects have a link named GitHub.
+    if (!qrcodes[option.link]) {
+        const qr = qrcode.qrcode(7, 'H');
+        qr.addData(option.link);
+        qr.make();
+        qrcodes[option.link] = qr.createImgTag(8, 32).match(/src="([^"]+)"/)[1];
+    }
+    return overlayPanelItemListRenderer([
+        overlayMessageRenderer(option.message || t('settings.options.socialMedia.qrCodeScanMessage', { name: option.title })),
+        QrCodeRenderer(qrcodes[option.link])
+    ]);
+}
+
+function aboutSetting() {
+    return {
+        name: t('about.title'), icon: 'INFO', value: null, subtitle: appName,
+        menuId: 'tt-about',
+        menuHeader: { title: appName, subtitle: t('about.description') },
+        options: [
+            { name: 'GitHub', link: 'https://github.com/numbereleven-a/TizenTube-old-tizen', subtitle: 'numbereleven-a/TizenTube-old-tizen' },
+            { name: 'Boosty', link: 'https://boosty.to/numbereleven', subtitle: t('about.support') },
+            { name: 'Telegram Wallet', link: 'ton://transfer/' + wallet, subtitle: t('about.network'), message: wallet }
+        ].map(qrOption)
+    };
+}
+
+export function aboutShow() {
+    const about = aboutSetting();
+    optionShow({
+        options: about.options,
+        selectedIndex: 0,
+        update: false,
+        menuId: about.menuId,
+        menuHeader: about.menuHeader
+    }, false);
+}
 
 export default function modernUI(update, parameters) {
     const tls = window.__legacyDirect && parent.__legacyTLS ? parent.__legacyTLS.summary() : null;
@@ -120,30 +168,7 @@ export default function modernUI(update, parameters) {
                     name: t('settings.options.socialMedia.githubSponsors'),
                     link: 'https://github.com/sponsors/reisxd',
                 }
-            ].map((option) => {
-                if (!qrcodes[option.name]) {
-                    const qr = qrcode.qrcode(6, 'H');
-                    qr.addData(option.link);
-                    qr.make();
-
-                    const qrDataImgTag = qr.createImgTag(8, 8);
-                    const qrDataUrl = qrDataImgTag.match(/src="([^"]+)"/)[1];
-                    qrcodes[option.name] = qrDataUrl;
-                }
-                return {
-                    name: option.name,
-                    icon: 'OPEN_IN_NEW',
-                    value: null,
-                    options: {
-                        title: option.name,
-                        subtitle: option.link,
-                        content: overlayPanelItemListRenderer([
-                            overlayMessageRenderer(t('settings.options.socialMedia.qrCodeScanMessage', { name: option.name })),
-                            QrCodeRenderer(qrcodes[option.name])
-                        ])
-                    }
-                }
-            })
+            ].map(qrOption)
         },
         {
             name: t('settings.options.adBlock'),
@@ -926,7 +951,7 @@ export function optionShow(parameters, update) {
                 title: option.title,
                 subtitle: option.subtitle
             },
-            option.content,
+            option.link ? qrContent(option) : option.content,
             'tt-settings-support',
             false
         );

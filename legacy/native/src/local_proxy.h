@@ -337,7 +337,7 @@ private:
         }
 
         void Begin() {
-            pp::Module::Get()->core()->CallOnMainThread(30000, callbacks_.NewCallback(&Connection::OnTimeout));
+            pp::Module::Get()->core()->CallOnMainThread(60000, callbacks_.NewCallback(&Connection::OnTimeout));
             ReadClient();
         }
 
@@ -501,7 +501,7 @@ private:
             spec.mode = owner_->host_->proxy_mode();
             spec.fresh = fresh;
             spec.max_bytes = kMaxProxyBytes;
-            spec.timeout_ms = 20000;
+            spec.timeout_ms = 45000;
             upstream_id_ = owner_->host_->StartProxyRequest(spec, this);
             if (!upstream_id_) {
                 ReleaseSlot();

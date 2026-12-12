@@ -145,7 +145,8 @@
             if (!sampleUrl || sampleUrl.indexOf('$') >= 0) return;
             var img = createProbeImage();
             if (!img) return;
-            probedGroups[group] = 'probing';
+            var probes = probedGroups;
+            probes[group] = 'probing';
             var settled = false, timer = null;
             function verifyWithNaCl(reason) {
                 if (settled) return;
@@ -153,11 +154,11 @@
                 clearTimeout(timer); timer = null;
                 img.onload = img.onerror = null;
                 try { img.src = ''; } catch (_) {}
-                if (proxyMode !== 'auto' || !proxy.base || promotedGroups[group]) return;
+                if (probes !== probedGroups || proxyMode !== 'auto' || !proxy.base || promotedGroups[group]) return;
                 var verified = false, req = null;
                 var verifyTimer = setTimeout(function () {
                     if (req) abort(req, 'probe-timeout');
-                    if (!verified && probedGroups[group] === 'probing') delete probedGroups[group];
+                    if (probes[group] === 'probing') delete probes[group];
                 }, 8000);
                 req = request('GET', sampleUrl, {}, new root.ArrayBuffer(0), function (m) {
                     if (m.type === 'headers') {
@@ -165,6 +166,7 @@
                         verified = m.status === 200 && /^image\//i.test(ct);
                     } else if (m.type === 'done' || m.type === 'error') {
                         clearTimeout(verifyTimer);
+                        if (probes !== probedGroups) return;
                         if (m.type === 'done' && verified && proxyMode === 'auto' && proxy.base) {
                             promoteGroup(group, reason);
                         } else if (probedGroups[group] === 'probing') {
@@ -178,7 +180,7 @@
                 if (img.naturalWidth > 0) {
                     settled = true; clearTimeout(timer); timer = null;
                     img.onload = img.onerror = null;
-                    probedGroups[group] = 'direct';
+                    probes[group] = 'direct';
                     log.record('tls.proxy-probe', 'group=' + group + '; result=direct');
                 } else {
                     verifyWithNaCl('direct-empty');
@@ -188,12 +190,12 @@
             timer = setTimeout(function () {
                 if (!settled && img.complete && img.naturalWidth > 0) {
                     settled = true; img.onload = img.onerror = null;
-                    probedGroups[group] = 'direct';
+                    probes[group] = 'direct';
                     log.record('tls.proxy-probe', 'group=' + group + '; result=direct');
                     return;
                 }
                 verifyWithNaCl('direct-timeout');
-            }, 2500);
+            }, 4500);
             img.src = sampleUrl;
         }
         function probeAssetSamples(input) {
@@ -206,7 +208,7 @@
                 var group = proxyGroup(host, '/');
                 if (!group || probedGroups[group] || promotedGroups[group]) continue;
                 var path = match[2].replace(/\\\//g, '/').replace(/\\u0026/gi, '&');
-                if (path.indexOf('$') >= 0) continue;
+                if (path.indexOf('$') >= 0 || /\.(?:css|m?js|woff2?|ttf|map)(?:[?#]|$)/i.test(path)) continue;
                 probeGroup(group, 'https://' + host + path);
                 if (probedGroups.ytimg && probedGroups.ggpht && probedGroups.gstatic && probedGroups.dearrow) break;
             }
@@ -225,20 +227,31 @@
                 proxyTls: proxy.tls, proxyCompleted: proxy.completed, proxyErrors: proxy.errors,
                 completed: stats.completed, bytes: stats.bytes, errors: stats.errors, ready: ready, failed: failed };
         }
+        // Cached responses can outlive the local listener and its per-session URL prefix.
+        function directAssets(input) {
+            if (input.indexOf('127.0.0.1:') < 0) return input;
+            return input.replace(/(^|["'(\s])http:(\\?\/)\\?\/127\.0\.0\.1:\d+\2[a-f0-9]{16,32}\2https\2([a-z0-9.-]+)\2(s\2)?/gi,
+                function (all, prefix, slash, host, path) {
+                    if (!proxyGroup(host, path ? '/s/' : '/')) return all;
+                    return prefix + 'https:' + slash + slash + host + slash + (path || '');
+                });
+        }
         function proxyUrl(url, base) {
-            if (proxyMode === 'off' || !proxy.base || !url) return url;
-            var value = String(url);
-            if (value.indexOf(proxy.base) === 0) return value;
+            if (!url) return url;
+            var value = directAssets(String(url));
+            if (proxyMode === 'off' || !proxy.base) return value;
             var u;
             try { u = resolve(root, value, base || 'https://www.youtube.com/tv'); } catch (_) { return value; }
             if (u.protocol !== 'https:' || (u.port && u.port !== '443')) return value;
             var host = String(u.hostname || '').toLowerCase();
             var path = u.pathname ? (u.pathname.charAt(0) === '/' ? u.pathname : '/' + u.pathname) : '/';
             if (!shouldProxy(host, path)) return value;
-            return proxy.base + host + path + (u.search || '');
+            return proxy.base + host + path + (u.search || '') + (u.hash || '');
         }
         function rewriteAssetUrls(input) {
-            if (proxyMode === 'off' || !proxy.base || typeof input !== 'string' || !input) return input;
+            if (typeof input !== 'string' || !input) return input;
+            input = directAssets(input);
+            if (proxyMode === 'off' || !proxy.base) return input;
             if (proxyMode === 'auto') {
                 probeAssetSamples(input);
                 if (!promotedGroups.ytimg && !promotedGroups.ggpht && !promotedGroups.gstatic && !promotedGroups.dearrow) return input;
@@ -257,6 +270,7 @@
                 });
         }
         function rewriteHtml(html) {
+            html = rewriteAssetUrls(html);
             if (proxyMode === 'off' || !proxy.base || typeof html !== 'string' || !html) return html;
             if (proxyMode === 'on' || promotedGroups.youtube_s) {
                 html = html.replace(/(<(?:script|link)\b[^>]*?\b(?:src|href)\s*=\s*)(["'])([^"']+)\2/gi, function (all, prefix, quote, value) {
@@ -264,7 +278,7 @@
                     return rewritten !== value ? prefix + quote + rewritten + quote : all;
                 });
             }
-            return rewriteAssetUrls(html);
+            return html;
         }
         function record(group, tls) {
             last[group] = tls;
@@ -313,16 +327,10 @@
                 trace(r, 'net.start', 'waitMs=' + (Date.now() - r.queuedAt));
                 for (var key in h) if (Object.prototype.hasOwnProperty.call(h, key)) lines += key + ': ' + h[key] + '\r\n';
                 if (!h['user-agent']) lines += 'User-Agent: ' + root.navigator.userAgent + '\r\n';
-                var sent = false;
-                if (module && typeof module.postMessage === 'function') {
-                    try {
-                        module.postMessage({ type: 'request', id: r.id, method: r.method, host: u.hostname,
-                            diagnostics: extendedDiagnostics, rid: r.trace, kind: r.track, endpoint: extendedDiagnostics ? endpoint(u) : '', itag: r.itag,
-                            port: +(u.port || 443), path: (u.pathname.charAt(0) === '/' ? u.pathname : '/' + u.pathname) + u.search,
-                            headers: lines, body: r.body, mode: r.mode, freshConnection: r.retries > 0 });
-                        sent = true;
-                    } catch (_) {}
-                }
+                var sent = postNative({ type: 'request', id: r.id, method: r.method, host: u.hostname,
+                    diagnostics: extendedDiagnostics, rid: r.trace, kind: r.track, endpoint: extendedDiagnostics ? endpoint(u) : '', itag: r.itag,
+                    port: +(u.port || 443), path: (u.pathname.charAt(0) === '/' ? u.pathname : '/' + u.pathname) + u.search,
+                    headers: lines, body: r.body, mode: r.mode, freshConnection: r.retries > 0 });
                 if (!sent) {
                     moduleFailure(true, true);
                     return;
@@ -482,7 +490,10 @@
                     if (!next || next.protocol !== 'https:' || ++r.redirects > 10) {
                         var cb = r.callback; abort(r, 'redirect-rejected'); cb({ type: 'error', error: 'Unsafe or excessive redirect' }); return;
                     }
-                    module.postMessage({ type: 'abort', id: r.id });
+                    if (!postNative({ type: 'abort', id: r.id })) {
+                        moduleFailure(true, true);
+                        return;
+                    }
                     trace(r, 'net.end', 'reason=redirect; status=' + m.status);
                     if (next.host !== r.parsed.host) { delete r.headers.authorization; delete r.headers.cookie; }
                     if ((m.status === 303 && r.method !== 'HEAD') || ((m.status === 301 || m.status === 302) && r.method === 'POST')) {
@@ -497,10 +508,12 @@
                 if (m.type === 'error') {
                     var readOnlyYoutube = r.parsed.hostname === 'www.youtube.com' && (
                         r.method === 'GET' ||
-                        (r.method === 'POST' && /^\/youtubei\/v1\/(?:browse|next|player|search|guide)$/.test(r.parsed.pathname))
+                        (r.method === 'POST' && /^\/youtubei\/v1\/(?:browse|next|player|search|guide|get_setting|get_watch|config|account\/account_menu|account\/accounts_list|reel\/reel_item_watch)$/.test(r.parsed.pathname))
                     );
-                    var canRetry = !!m.retryable || (readOnlyYoutube && m.error === 'TCP read: -2' && !r.status && !r.received);
-                    var maxRetries = readOnlyYoutube && m.error === 'TCP read: -2' ? 3 : 1;
+                    var transientDrop = !r.status && !r.received &&
+                        /^(?:TCP(?: connect| read| write)?: -?\d+|Truncated HTTP response)$/.test(m.error || '');
+                    var canRetry = !!m.retryable || (readOnlyYoutube && transientDrop);
+                    var maxRetries = readOnlyYoutube && (transientDrop || m.retryable) ? 3 : 1;
                     if (canRetry && r.retries < maxRetries) {
                         var retryDelay = r.retries === 0 ? 0 : (r.retries === 1 ? 250 : 750);
                         r.retries++;
@@ -551,7 +564,9 @@
         container.addEventListener('error', onModuleFailure, true);
         container.addEventListener('crash', onModuleFailure, true);
         function postNative(message) {
-            if (ready && !failed && module && typeof module.postMessage === 'function') module.postMessage(message);
+            if (!ready || failed || !module) return false;
+            try { module.postMessage(message); return true; }
+            catch (_) { return false; }
         }
         function startModule() {
             var previous = module;
@@ -603,8 +618,8 @@
                 } else {
                     if (!proxy.port) postNative({ type: 'proxy-enable', enabled: true, mode: mode });
                     else postNative({ type: 'proxy-mode', mode: mode });
-                    if (proxyMode === 'on') notifyPromote('all');
                 }
+                notifyPromote('all');
                 notify(); log.record('tls.proxy-setting', proxyMode);
             },
             setMode: function (value) {

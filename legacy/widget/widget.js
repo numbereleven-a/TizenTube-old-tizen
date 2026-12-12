@@ -1,5 +1,6 @@
 ﻿(function () {
     'use strict';
+    var DirectXHR = window.XMLHttpRequest;
     var nativePostMessage = window.postMessage;
     window.postMessage = function (message, options, transfer) {
         var isOptions = options !== null && typeof options === 'object';
@@ -34,6 +35,7 @@
     var renderTimer;
     var mode = 'mods';
     var bootTimer;
+    var scriptProbe;
     var pending;
     var widgetBase = location.href.split('#')[0].split('?')[0].replace(/[^/]*$/, '');
     var log = LegacyLogger.create(300, function (entry) {
@@ -46,6 +48,7 @@
         if (frame !== player.contentWindow || setup.style.display !== 'none') return;
         clearTimeout(bootTimer);
         bootTimer = null;
+        if (scriptProbe) { var p = scriptProbe; scriptProbe = null; try { p.abort(); } catch (_) {} }
     };
     window.__legacyScriptError = function (frame) {
         if (frame !== player.contentWindow || setup.style.display !== 'none' || !bootTimer) return;
@@ -115,6 +118,36 @@
                 menu(); status.textContent = 'YouTube did not start. Press Red / 1 for details.';
                 log.record('page.boot-timeout', 'YouTube application did not become ready');
             }, 35000);
+            var tlsSummary = tlsTransport.summary ? tlsTransport.summary() : null;
+            if (tlsSummary && tlsSummary.proxy && tlsSummary.proxyMode === 'auto' &&
+                (!tlsSummary.proxyPromoted || tlsSummary.proxyPromoted.indexOf('youtube_s') < 0) &&
+                typeof DirectXHR === 'function') {
+                try {
+                    var probe = new DirectXHR();
+                    scriptProbe = probe;
+                    var failDirect = function () {
+                        if (scriptProbe !== probe) return;
+                        scriptProbe = null;
+                        if (!bootTimer || setup.style.display !== 'none') return;
+                        var hasApp = false;
+                        try { hasApp = !!(player.contentWindow && player.contentWindow._yttv); } catch (_) {}
+                        if (!hasApp && tlsTransport.promoteScriptsForAuto && tlsTransport.promoteScriptsForAuto()) {
+                            log.record('page.script-timeout', 'Retrying startup with NaCl script proxy after direct TLS check failed');
+                            connect();
+                        }
+                    };
+                    probe.open('GET', 'https://www.youtube.com/generate_204', true);
+                    probe.timeout = 6000;
+                    probe.onload = function () {
+                        if (scriptProbe !== probe) return;
+                        scriptProbe = null;
+                        if (probe.status !== 204 && probe.status !== 200) failDirect();
+                    };
+                    probe.onerror = failDirect;
+                    probe.ontimeout = failDirect;
+                    probe.send();
+                } catch (_) { scriptProbe = null; }
+            }
             // Render the fetched page from a local frame document.
             player.onload = function () {
                 player.onload = null;
@@ -129,6 +162,7 @@
     function menu() {
         clearTimeout(bootTimer);
         bootTimer = null;
+        if (scriptProbe) { var p = scriptProbe; scriptProbe = null; try { p.abort(); } catch (_) {} }
         if (pending) { var xhr = pending; pending = null; xhr.abort(); }
         setup.style.display = 'block';
         showFeedback('');

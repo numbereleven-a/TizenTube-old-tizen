@@ -129,7 +129,7 @@ if (parent.__legacyTLS && typeof parent.__legacyTLS.proxyUrl === 'function') {
     const rewriteStyleBg = function (node) {
         if (!node || node.nodeType !== 1 || !node.style) return;
         const bi = node.style.backgroundImage;
-        if (!bi || bi.indexOf('url(') < 0 || bi.indexOf('127.0.0.1:') >= 0) return;
+        if (!bi || bi.indexOf('url(') < 0) return;
         const nextBi = rewriteAssetUrls(bi);
         if (nextBi !== bi) node.style.backgroundImage = nextBi;
     };
@@ -214,16 +214,21 @@ if (parent.__legacyTLS && typeof parent.__legacyTLS.proxyUrl === 'function') {
             subtree: true
         });
     };
-    const initialSummary = typeof parent.__legacyTLS.summary === 'function' ? parent.__legacyTLS.summary() : null;
-    if (initialSummary && initialSummary.proxy &&
-        (initialSummary.proxyMode === 'on' || (initialSummary.proxyPromoted && initialSummary.proxyPromoted.length > 0))) {
-        ensureAssetObserver();
-    }
+    const syncAssetObserver = function () {
+        const state = parent.__legacyTLS.summary();
+        if (state.proxy && (state.proxyMode === 'on' || state.proxyPromoted.length)) {
+            ensureAssetObserver();
+        } else if (assetObserver) {
+            assetObserver.disconnect();
+            assetObserver = null;
+        }
+    };
+    syncAssetObserver();
     let unsubPromote = null;
     if (typeof parent.__legacyTLS.onProxyPromote === 'function') {
         unsubPromote = parent.__legacyTLS.onProxyPromote(function () {
             try {
-                ensureAssetObserver();
+                syncAssetObserver();
                 rewriteSubtreeAssets(document.documentElement);
             } catch (_) {}
         });

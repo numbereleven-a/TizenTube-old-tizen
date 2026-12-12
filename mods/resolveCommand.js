@@ -1,7 +1,7 @@
 import { configWrite, configRead } from './config.js';
 import { cdnAction } from './ui/cdnUI.js';
 import { enablePip } from './features/pictureInPicture.js';
-import modernUI, { optionShow } from './ui/settings.js';
+import modernUI, { optionShow, aboutShow } from './ui/settings.js';
 import { speedSettings } from './ui/speedUI.js';
 import { showToast, buttonItem, showModal, QrCodeRenderer, overlayPanelItemListRenderer, overlayMessageRenderer } from './ui/ytUI.js';
 import checkForUpdates from './features/updater.js';
@@ -220,6 +220,9 @@ function customAction(action, parameters) {
             break;
         case 'TT_SETTINGS_SHOW':
             modernUI();
+            break;
+        case 'TT_ABOUT_SHOW':
+            aboutShow();
             break;
         case 'TT_SPEED_SETTINGS_SHOW':
             speedSettings();

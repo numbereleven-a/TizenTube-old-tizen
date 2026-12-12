@@ -1010,4 +1010,70 @@ test('PiP resolves late services on button press and cleans up failed entry with
     assert.equal(videoListeners.get('play').size, 0, 'Failed PiP entry must remove play listener');
     assert.equal(player.style.display, '', 'Failed PiP entry must restore player styles');
     assert.equal(container.style.zIndex, '');
+
+    playerService.loadedPlaybackConfig = { watchEndpoint: { videoId: 'original' } };
+    playerService.loadVideo = () => assert.fail('Must not reload a newly selected video');
+    window.__pip.enablePip();
+    mutationCb([{ attributeName: 'class' }]);
+    playerService.loadedPlaybackConfig = { watchEndpoint: { videoId: 'next', startTimeSeconds: 3 } };
+    for (const listener of videoListeners.get('play')) listener();
+    while (timers.length) timers.shift()();
+    assert.equal(playerService.loadedPlaybackConfig.watchEndpoint.startTimeSeconds, 3);
+    assert.equal(video.style.width, undefined);
+    assert.equal(window.isPipPlaying, false);
+});
+
+test('Auto proxy probes direct YouTube TLS on startup and promotes scripts only when direct TLS fails', () => {
+    const elements = {}, requests = [];
+    let promoted = false, promoteCalls = 0;
+    for (const id of ['player', 'setup', 'connect', 'baseline', 'options', 'status', 'feedback', 'feedback-text', 'busy-spinner']) {
+        elements[id] = { style: {}, focus() {}, removeAttribute(name) { delete this[name]; } };
+    }
+    elements.log = { style: {}, textContent: '' };
+    elements.player.contentWindow = { document: { open() {}, write() {}, close() {} } };
+    function XHR() { requests.push(this); }
+    XHR.prototype.open = function (method, url) { this.method = method; this.url = url; };
+    XHR.prototype.send = function () {};
+    XHR.prototype.abort = function () { this.aborted = true; };
+    const context = {
+        window: { XMLHttpRequest: XHR }, location: { href: 'file:///index.html' }, XMLHttpRequest: XHR, LegacyLogger: Logger,
+        LegacyTLS: {
+            create: () => ({
+                install() {}, restartFailedModule() {},
+                summary: () => ({ proxy: true, proxyMode: 'auto', proxyPromoted: promoted ? ['youtube_s'] : [] }),
+                promoteScriptsForAuto: () => { promoteCalls++; if (promoted) return false; promoted = true; return true; }
+            })
+        },
+        document: { getElementById: id => elements[id], addEventListener() {} },
+        setTimeout: () => 1,
+        clearTimeout: () => {}
+    };
+    vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../widget/widget.js'), 'utf8'), context);
+    // First load: direct TLS probe returns 204 -> must NOT promote or reload.
+    requests[0].status = 200; requests[0].responseText = '<html><head></head><body></body></html>';
+    requests[0].onload();
+    const probe1 = requests.find(r => r.url === 'https://www.youtube.com/generate_204');
+    assert.ok(probe1, 'Auto mode must probe direct YouTube TLS with generate_204');
+    assert.equal(probe1.timeout, 6000);
+    probe1.status = 204;
+    probe1.onload();
+    assert.equal(promoteCalls, 0);
+    assert.equal(requests.filter(r => r.url === 'https://www.youtube.com/tv').length, 1);
+
+    // Second load: direct TLS probe times out while _yttv is absent -> promotes youtube_s and reloads.
+    elements.connect.onclick();
+    const tv2 = requests.filter(r => r.url === 'https://www.youtube.com/tv').at(-1);
+    tv2.status = 200; tv2.responseText = '<html><head></head><body></body></html>';
+    tv2.onload();
+    const probe2 = requests.filter(r => r.url === 'https://www.youtube.com/generate_204').at(-1);
+    assert.ok(probe2 && probe2 !== probe1);
+    probe2.ontimeout();
+    assert.equal(promoteCalls, 1);
+    assert.equal(requests.filter(r => r.url === 'https://www.youtube.com/tv').length, 3);
+
+    // Third load after promotion: must NOT send another direct generate_204 probe.
+    const tv3 = requests.filter(r => r.url === 'https://www.youtube.com/tv').at(-1);
+    tv3.status = 200; tv3.responseText = '<html><head></head><body></body></html>';
+    tv3.onload();
+    assert.equal(requests.filter(r => r.url === 'https://www.youtube.com/generate_204').length, 2);
 });
