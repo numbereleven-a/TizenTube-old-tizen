@@ -316,7 +316,8 @@ class SponsorBlockHandler {
 
     this.observer = new MutationObserver(mutations => {
       const slider = this.slider;
-      if (!slider || !document.body.contains(slider) || this.segmentsoverlay.parentNode !== slider) {
+      if (!slider || !document.body.contains(slider) || this.segmentsoverlay.parentNode !== slider ||
+          !document.body.contains(this.observedRoot)) {
         this.mountOverlay();
       } else if (mutations.some(mutation => slider.contains(mutation.target))) {
         this.positionOverlay();

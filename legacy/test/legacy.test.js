@@ -1023,7 +1023,8 @@ test('PiP resolves late services on button press and cleans up failed entry with
     assert.equal(window.isPipPlaying, false);
 });
 
-test('Auto proxy probes direct YouTube TLS on startup and promotes scripts only when direct TLS fails', () => {
+test('Auto promotes scripts on failed HTTP probes or timeouts and allows time for proxied startup', () => {
+    let bootDelay;
     const elements = {}, requests = [];
     let promoted = false, promoteCalls = 0;
     for (const id of ['player', 'setup', 'connect', 'baseline', 'options', 'status', 'feedback', 'feedback-text', 'busy-spinner']) {
@@ -1045,7 +1046,7 @@ test('Auto proxy probes direct YouTube TLS on startup and promotes scripts only 
             })
         },
         document: { getElementById: id => elements[id], addEventListener() {} },
-        setTimeout: () => 1,
+        setTimeout: (callback, delay) => { bootDelay = delay; return 1; },
         clearTimeout: () => {}
     };
     vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../widget/widget.js'), 'utf8'), context);
@@ -1055,6 +1056,7 @@ test('Auto proxy probes direct YouTube TLS on startup and promotes scripts only 
     const probe1 = requests.find(r => r.url === 'https://www.youtube.com/generate_204');
     assert.ok(probe1, 'Auto mode must probe direct YouTube TLS with generate_204');
     assert.equal(probe1.timeout, 6000);
+    assert.equal(bootDelay, 35000);
     probe1.status = 204;
     probe1.onload();
     assert.equal(promoteCalls, 0);
@@ -1076,4 +1078,17 @@ test('Auto proxy probes direct YouTube TLS on startup and promotes scripts only 
     tv3.status = 200; tv3.responseText = '<html><head></head><body></body></html>';
     tv3.onload();
     assert.equal(requests.filter(r => r.url === 'https://www.youtube.com/generate_204').length, 2);
+    assert.ok(bootDelay > 60000);
+    for (const status of [403, 503]) {
+        promoted = false;
+        elements.connect.onclick();
+        const tv = requests.at(-1);
+        tv.status = 200; tv.responseText = tv3.responseText;
+        tv.onload();
+        const probe = requests.at(-1);
+        probe.status = status;
+        probe.onload();
+        assert.equal(promoted, true);
+        assert.equal(requests.at(-1).url, tv.url);
+    }
 });

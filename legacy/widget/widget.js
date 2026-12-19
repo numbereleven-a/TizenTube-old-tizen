@@ -109,6 +109,10 @@
             if (typeof tlsTransport.rewriteHtml === 'function') html = tlsTransport.rewriteHtml(html);
             html = html.replace(/<head([^>]*)>/i, '$&<base href="https://www.youtube.com/tv"><style>[idomkey="lazy-debug-watermark"],.ZI6lfc{display:none!important}</style><link rel="stylesheet" href="' + widgetBase + 'player.css">' + script('logger.js') + script('frame.js') + '<script>parent.__legacyTLS.install(window);</script>' + script('compat.js'));
             html = html.replace(/<body([^>]*)>/i, '$&<script>if(window.ytcfg)ytcfg.set("USE_NET_AJAX_FOR_PING_TRANSPORT",true);</script>' + (mode === 'mods' ? script('userScript.js') : ''));
+            var tlsSummary = tlsTransport.summary ? tlsTransport.summary() : null;
+            var scriptsProxied = tlsSummary && tlsSummary.proxy && (tlsSummary.proxyMode === 'on' ||
+                (tlsSummary.proxyPromoted && tlsSummary.proxyPromoted.indexOf('youtube_s') >= 0));
+            // Allow the proxy's 60 s connection deadline plus time to initialize the player.
             bootTimer = setTimeout(function () {
                 if (tlsTransport.promoteScriptsForAuto && tlsTransport.promoteScriptsForAuto()) {
                     log.record('page.boot-retry', 'Retrying startup with NaCl script proxy');
@@ -117,10 +121,8 @@
                 }
                 menu(); status.textContent = 'YouTube did not start. Press Red / 1 for details.';
                 log.record('page.boot-timeout', 'YouTube application did not become ready');
-            }, 35000);
-            var tlsSummary = tlsTransport.summary ? tlsTransport.summary() : null;
-            if (tlsSummary && tlsSummary.proxy && tlsSummary.proxyMode === 'auto' &&
-                (!tlsSummary.proxyPromoted || tlsSummary.proxyPromoted.indexOf('youtube_s') < 0) &&
+            }, scriptsProxied ? 65000 : 35000);
+            if (tlsSummary && tlsSummary.proxy && tlsSummary.proxyMode === 'auto' && !scriptsProxied &&
                 typeof DirectXHR === 'function') {
                 try {
                     var probe = new DirectXHR();
@@ -140,8 +142,8 @@
                     probe.timeout = 6000;
                     probe.onload = function () {
                         if (scriptProbe !== probe) return;
-                        scriptProbe = null;
-                        if (probe.status !== 204 && probe.status !== 200) failDirect();
+                        if (probe.status === 204 || probe.status === 200) scriptProbe = null;
+                        else failDirect();
                     };
                     probe.onerror = failDirect;
                     probe.ontimeout = failDirect;

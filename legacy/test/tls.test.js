@@ -806,6 +806,8 @@ test('Local TLS proxy supports Auto per-host promotion, Always, and Off modes wh
         // Auto script fallback promotes youtube_s once.
         assert.equal(env.transport.promoteScriptsForAuto(), true);
         assert.equal(env.transport.promoteScriptsForAuto(), false);
+        env.transport.setAssetProxy('auto');
+        assert.equal(env.transport.proxyUrl('https://i.ytimg.com/icon.jpg'), base + 'i.ytimg.com/icon.jpg');
         assert.equal(env.transport.proxyUrl('/s/player/abc/base.js'), base + 'www.youtube.com/s/player/abc/base.js');
         unsub();
 

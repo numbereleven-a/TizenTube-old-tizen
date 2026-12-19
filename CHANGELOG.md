@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.5.6
+
+### Startup and Network
+
+- Fixed automatic fallback to the NaCl proxy when the startup HTTP check fails.
+- Extended the startup timeout for proxied YouTube scripts to accommodate slower connections.
+- Preserved detected proxy routes when reselecting Auto mode.
+- Fixed stale stylesheet URLs after switching proxy modes.
+
+### Playback
+
+- Fixed SponsorBlock markers disappearing when YouTube moves the progress bar to a new watch page and subsequently replaces it.
+
 ## v2.5.5
 
 ### Network and thumbnails

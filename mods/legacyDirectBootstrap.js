@@ -230,6 +230,9 @@ if (parent.__legacyTLS && typeof parent.__legacyTLS.proxyUrl === 'function') {
             try {
                 syncAssetObserver();
                 rewriteSubtreeAssets(document.documentElement);
+                // Reload stylesheets only if their URL changed, including the proxy session prefix.
+                const sheets = document.querySelectorAll('link[rel~="stylesheet"][href]');
+                for (let i = 0; i < sheets.length; i++) rewriteElementUrls(sheets[i]);
             } catch (_) {}
         });
     }

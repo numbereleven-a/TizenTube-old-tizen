@@ -418,9 +418,11 @@ test('SponsorBlock observes ytlr-watch-page when progress bar is outside ytlr-pl
     assert.ok(targets.has(body));
     watchPage = makeNode();
     watchPage.parentNode = body;
-    progressBar = makeNode();
     watchPage.contains = node => node === progressBar;
+    progressBar.contains = node => node === progressBar;
     changed([{ target: body }]);
     assert.equal(observed, watchPage);
+    progressBar = makeNode();
+    changed([{ target: watchPage }]);
     assert.equal(handler.segmentsoverlay.parentNode, progressBar);
 });

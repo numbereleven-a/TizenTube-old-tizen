@@ -609,6 +609,7 @@
             },
             setAssetProxy: function (value) {
                 var next = validProxyMode(value);
+                if (next === proxyMode && (proxy.port || next === 'off')) return;
                 proxyMode = next;
                 promotedGroups = {};
                 probedGroups = {};
