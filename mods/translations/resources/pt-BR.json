@@ -41,13 +41,17 @@
         "proxyAssetsDesc": "Automático usa o proxy local 127.0.0.1 apenas quando o TLS 1.2 falha. Sempre envia todos os recursos pelo NaCl. Recarregue para aplicar aos scripts.",
         "proxyModes": { "auto": "Automático (ao falhar TLS 1.2)", "on": "Sempre (via NaCl TLS)", "off": "Desativado" },
         "proxyState": { "standby": "em espera", "off": "desativado", "unavailable": "indisponível" },
+        "autoCdnFallback": "CDN reserva do YouTube",
+        "autoCdnFallbackDesc": "Alternar automaticamente se o servidor falhar",
         "title": "Conexão TLS",
         "status": "API (NaCl): {{api}} · Vídeo (NaCl): {{video}} · Proxy (NaCl): {{proxy}}",
         "scope": "Vale para novas solicitações HTTPS via NaCl. Reinicie a reprodução para substituir as conexões abertas. Não afeta o navegador nativo da TV.",
         "playerVideo": "Googlevideo: {{transport}}",
         "playerAudio": "Áudio: {{transport}}",
+        "playerCDN": "CDN: {{cdn}}",
         "indicators": "Indicadores do player",
         "showProtocol": "Mostrar o protocolo de reprodução",
+        "showCDN": "Mostrar servidor CDN",
         "showSponsorStatus": "Mostrar a disponibilidade do SponsorBlock",
         "statusDisplay": {
             "never": "Nunca",
@@ -360,7 +364,12 @@
             "button": "Compartilhar",
             "qrCodeScanMessage": "Leia o QR Code abaixo para compartilhar este vídeo."
         },
-        "screenOff": "Desligar a tela"
+        "screenOff": "Desligar a tela",
+        "switchServer": {
+            "button": "Trocar servidor",
+            "switchingBackup": "Trocando para o servidor reserva…",
+            "requestingOther": "Solicitando outro servidor…"
+        }
     },
     "videoMenu": {
         "notInterested": "Não tenho interesse",

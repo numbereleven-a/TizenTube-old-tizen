@@ -32,6 +32,84 @@
         if (host === 'www.youtube.com' && pathname.indexOf('/s/') === 0) return 'youtube_s';
         return '';
     }
+    function cdnCode(host) {
+        if (!host || typeof host !== 'string' || host.length > 4096) return '';
+        var alpha = '1023456789abcdefghijklmnopqrstuvwxyz';
+        function dec(s) {
+            var out = '', i, idx, v;
+            for (i = 0; i < s.length; i++) {
+                idx = alpha.indexOf(s.charAt(i)); if (idx < 0) return '';
+                v = (5 - idx % 7) * 5 + Math.floor(idx / 7) + 10;
+                if (v < 0 || v >= alpha.length) return '';
+                out += alpha.charAt(v);
+            }
+            return out;
+        }
+        function digs(s) {
+            if (!s) return false;
+            for (var i = 0; i < s.length; i++) {
+                var idx = alpha.indexOf(s.charAt(i));
+                if (idx < 0) return false;
+                var d = Math.floor(idx / 7) + (idx % 7) - 1;
+                if (d < 0 || d > 9) return false;
+            }
+            return true;
+        }
+        var name = host.toLowerCase().replace(/^https?:\/\//, '').split('/')[0].replace(/\.$/, '');
+        if (name.length >= 256 || name.slice(-16) !== '.googlevideo.com') return '';
+        name = name.slice(0, -16);
+        var p = name.indexOf('---sn-'), skip = 6;
+        if (p < 0) { p = name.indexOf('.sn-'); skip = 4; }
+        if (p < 0 || !/^rr?\d+$/.test(name.slice(0, p))) return '';
+        var tok = name.slice(p + skip);
+        if (tok.length === 8 && /^[a-z0-9]+$/.test(tok) && 'nmu'.indexOf(tok.charAt(5)) >= 0 && digs(tok.slice(3, 5)) && digs(tok.slice(6)))
+            return dec(tok.slice(0, 3)).toUpperCase();
+        var dash = tok.indexOf('-'); if (dash <= 0) return '';
+        var head = tok.slice(0, dash), tail = tok.slice(dash + 1);
+        if (!/^[a-z0-9]+$/.test(head) || !/^[a-z0-9]+$/.test(tail)) return '';
+        if (tail.length >= 4 && digs(tail.slice(3))) return dec(tail.slice(0, 3)).toUpperCase();
+        if (head.length === 6 && tail.length === 2) {
+            var site = dec(head), grp = dec(tail);
+            if (/^[a-z]{6}$/.test(site) && /^[a-z]{2}$/.test(grp) && /^(lc|nc|tz|pn)/.test(site)) return site.slice(2, 5).toUpperCase();
+        }
+        return '';
+    }
+    function cdnTag(info) {
+        if (!info) return '';
+        var cur = cdnCode(info.host), base = cdnCode(info.baseHost);
+        if (base && cur && base !== cur) return base + '\u2192' + cur;
+        return cur || base || '';
+    }
+    function bumpFallbackCount(url) {
+        if (/[?&]fallback_count=\d+/.test(url)) {
+            return url.replace(/([?&]fallback_count=)(\d+)/, function (_, k, n) { return k + (Number(n) + 1); });
+        }
+        return url + (url.indexOf('?') < 0 ? '?' : '&') + 'fallback_count=1';
+    }
+    function fallbackHostUrl(url) {
+        var m = /^https:\/\/(rr?\d+---)([a-z0-9-]+)(\.googlevideo\.com\/.+)$/i.exec(url || '');
+        if (!m) return '';
+        var mn = /[?&]mn=([^&]+)/.exec(url), nodes, alt = '', i;
+        if (!mn) return '';
+        try { nodes = decodeURIComponent(mn[1]).split(','); } catch (_) { return ''; }
+        for (i = 0; i < nodes.length; i++) {
+            if (/^[a-z0-9-]+$/i.test(nodes[i]) && nodes[i].toLowerCase() !== m[2].toLowerCase()) { alt = nodes[i]; break; }
+        }
+        if (!alt) return '';
+        var fvip = /[?&]fvip=(\d+)/.exec(url), prefix = fvip ? 'rr' + fvip[1] + '---' : m[1];
+        return bumpFallbackCount('https://' + prefix + alt + m[3]);
+    }
+    function replaceHostUrl(url, targetHost) {
+        if (!targetHost || !/^[a-z0-9-]+\.googlevideo\.com$/i.test(targetHost)) return '';
+        var m = /^https:\/\/[a-z0-9-]+\.googlevideo\.com(\/.+)$/i.exec(url || '');
+        if (!m) return '';
+        return bumpFallbackCount('https://' + targetHost.toLowerCase() + m[1]);
+    }
+    function snNode(host) {
+        var h = String(host || '').toLowerCase();
+        var m = /^rr?\d+(?:---|\.)(sn-[a-z0-9-]+)\.googlevideo\.com$/i.exec(h);
+        return m ? m[1] : h;
+    }
     function bytes(win, value, callback) {
         if (value === undefined || value === null) { callback(new root.ArrayBuffer(0)); return; }
         if (Object.prototype.toString.call(value) === '[object ArrayBuffer]') { callback(value); return; }
@@ -99,8 +177,9 @@
     function create(container, log, changed) {
         var module, startTimer, crashed = false, ready = false, failed = false, sequence = 0, active = 0, requests = {}, queue = [], mode = 'auto';
         var mediaActive = 0, otherActive = 0, backgroundActive = 0, pumpTimer = null;
-        var stats = { api: {}, video: {}, errors: 0, completed: 0, bytes: 0 }, extendedDiagnostics = false, collectProblemCDNs = false;
+        var stats = { api: {}, video: {}, errors: 0, completed: 0, bytes: 0 }, extendedDiagnostics = false, collectProblemCDNs = false, autoCdnFallback = true;
         var last = { api: 'unknown', video: 'unknown' }, diagnostics = [], logDiagnosticReply = false, mediaKey = '', media = { video: 'unknown', audio: 'unknown' }, ciphers = { api: 'unknown', video: 'unknown', audio: 'unknown' }, lastNotice = '';
+        var cdn = { video: { host: '', baseHost: '' }, audio: { host: '', baseHost: '' } }, hostPins = {}, currentMedia = { mediaKey: '', host: '', backupHost: '', switched: false, pinnedKeys: [] };
         var proxy = { port: 0, secret: '', base: '', tls: 'unknown', completed: 0, errors: 0 };
         var proxyMode = 'auto', promotedGroups = {}, probedGroups = {}, promoteListeners = [];
         try {
@@ -108,9 +187,86 @@
             mode = validMode(saved.tlsMode);
             extendedDiagnostics = saved.extendedDiagnostics === true;
             collectProblemCDNs = saved.collectProblemCDNs === true;
+            autoCdnFallback = saved.autoCdnFallback !== false;
             proxyMode = validProxyMode(saved.proxyDomAssets);
             if (saved.tlsMode !== mode) { saved.tlsMode = mode; root.localStorage.setItem(CONFIG_KEY, JSON.stringify(saved)); }
         } catch (_) {}
+        var CDN_PIN_TTL_MS = 5 * 60 * 1000, CDN_STALL_MS = 7000;
+        function currentCdnLabel() {
+            var v = cdnTag(cdn.video), a = cdnTag(cdn.audio);
+            return v && a && v !== a ? v + ' / ' + a : (v || a);
+        }
+        function getPin(host) {
+            var key = snNode(host);
+            var pin = hostPins[key];
+            if (!pin) return null;
+            if (Date.now() - pin.at > CDN_PIN_TTL_MS) { delete hostPins[key]; return null; }
+            if (!pin.manual && !autoCdnFallback) return null;
+            return pin;
+        }
+        function pinHost(fromHost, toHost, manual) {
+            var fromKey = snNode(fromHost);
+            toHost = String(toHost || '').toLowerCase();
+            if (!fromKey || !toHost || fromKey === snNode(toHost)) return;
+            var keys = Object.keys(hostPins);
+            if (!hostPins[fromKey] && keys.length >= 32) {
+                var oldest = keys[0];
+                for (var i = 1; i < keys.length; i++) if (hostPins[keys[i]].at < hostPins[oldest].at) oldest = keys[i];
+                delete hostPins[oldest];
+            }
+            hostPins[fromKey] = { toHost: toHost, at: Date.now(), manual: !!manual };
+        }
+        function unpinHost(fromHost) {
+            if (fromHost) delete hostPins[snNode(fromHost)];
+        }
+        function clearAutoPins() {
+            Object.keys(hostPins).forEach(function (k) { if (!hostPins[k].manual) delete hostPins[k]; });
+        }
+        function fallbackUrlForRequest(r) {
+            if (!r || r.group !== 'video' || r.originalPathname !== '/videoplayback') return '';
+            var alt = fallbackHostUrl(r.originalUrl);
+            if (!alt && currentMedia.backupHost && r.mediaKey === currentMedia.mediaKey && snNode(r.originalHost) === snNode(currentMedia.host)) {
+                alt = replaceHostUrl(r.originalUrl, currentMedia.backupHost);
+            }
+            if (!alt) return '';
+            var next;
+            try { next = resolve(root, alt); } catch (_) { return ''; }
+            if (!next || next.protocol !== 'https:' || snNode(next.hostname) === snNode(r.parsed.hostname)) return '';
+            return next.href;
+        }
+        function tryRequestHostFallback(r, reason, abortActive) {
+            if (!r || r.hostFallbackTried || r.received || !r.callback || requests[r.id] !== r) return false;
+            if (reason !== 'manual' && !autoCdnFallback) return false;
+            var alt = fallbackUrlForRequest(r);
+            if (!alt) return false;
+            var next;
+            try { next = resolve(root, alt); } catch (_) { return false; }
+            var fromHost = r.originalHost || r.parsed.hostname.toLowerCase();
+            var fromKey = snNode(fromHost);
+            var toHost = next.hostname.toLowerCase();
+            if (r.fallbackTimer) { clearTimeout(r.fallbackTimer); r.fallbackTimer = null; }
+            if (r.retryTimer) { clearTimeout(r.retryTimer); r.retryTimer = null; }
+            if (abortActive && r.active) {
+                if (!postNative({ type: 'abort', id: r.id })) {
+                    moduleFailure(true, true);
+                    return true;
+                }
+            }
+            pinHost(fromHost, toHost, reason === 'manual');
+            if (snNode(currentMedia.host) === fromKey || currentMedia.mediaKey === r.mediaKey) {
+                currentMedia.switched = true;
+                if (currentMedia.pinnedKeys.indexOf(fromKey) < 0) currentMedia.pinnedKeys.push(fromKey);
+            }
+            var fromTag = cdnCode(r.parsed.hostname), toTag = cdnCode(toHost);
+            log.record('cdn.switch', 'reason=' + reason + (fromTag || toTag ? '; cdn=' + (fromTag || '?').toLowerCase() + '>' + (toTag || '?').toLowerCase() : ''));
+            trace(r, 'net.end', 'reason=cdn-fallback:' + reason + '; bytes=0; status=' + (r.status || 0));
+            r.url = next.href; r.parsed = next; r.baseHost = toHost; r.group = category(next);
+            r.hostFallbackTried = true; r.pinnedFrom = fromKey; r.redirects = 0; r.retries = 0;
+            r.status = 0; r.tlsReady = false; r.transport = ''; r.cipher = ''; r.mediaSuccess = false; r.forceFresh = true;
+            requeue(r);
+            notify();
+            return true;
+        }
         var journalStorage;
         try { journalStorage = root.localStorage; } catch (_) { /* Playback remains available without persistent storage. */ }
         var journal = root.LegacyCDNJournal.create(journalStorage, function () { notify(); }, function () { return Date.now(); });
@@ -215,13 +371,15 @@
         }
         function notify() {
             var promotedKey = Object.keys(promotedGroups).sort().join(',');
-            var key = [mode, last.api, last.video, media.audio, ciphers.api, ciphers.video, ciphers.audio, ready, failed, collectProblemCDNs, journal.summary().revision, !!(proxyMode !== 'off' && proxy.base), proxyMode, promotedKey, proxy.tls].join('|');
+            var key = [mode, last.api, last.video, media.audio, ciphers.api, ciphers.video, ciphers.audio, ready, failed, collectProblemCDNs, autoCdnFallback, currentCdnLabel(), currentMedia.switched, journal.summary().revision, !!(proxyMode !== 'off' && proxy.base), proxyMode, promotedKey, proxy.tls].join('|');
             if (changed && key !== lastNotice) { lastNotice = key; changed(summary()); }
         }
         function summary() {
-            var cdn = journal.summary();
+            var cdnSummary = journal.summary();
             return { mode: mode, api: last.api, video: last.video, system: 'unknown', active: active, queued: queue.length,
-                cdnProblems: cdn.count, cdnAddedAt: cdn.addedAt, cdnPersistent: cdn.persistent, cdnCollecting: collectProblemCDNs,
+                cdnProblems: cdnSummary.count, cdnAddedAt: cdnSummary.addedAt, cdnPersistent: cdnSummary.persistent, cdnCollecting: collectProblemCDNs,
+                autoCdnFallback: autoCdnFallback, cdnVideo: cdnTag(cdn.video), cdnAudio: cdnTag(cdn.audio), cdnLabel: currentCdnLabel(),
+                cdnSwitched: !!currentMedia.switched, cdnHasBackup: !!(currentMedia.backupHost && currentMedia.backupHost !== currentMedia.host),
                 audio: media.audio, apiCipher: ciphers.api, videoCipher: ciphers.video, audioCipher: ciphers.audio,
                 proxy: !!(proxyMode !== 'off' && proxy.base), proxyMode: proxyMode, proxyPromoted: Object.keys(promotedGroups),
                 proxyTls: proxy.tls, proxyCompleted: proxy.completed, proxyErrors: proxy.errors,
@@ -330,10 +488,20 @@
                 var sent = postNative({ type: 'request', id: r.id, method: r.method, host: u.hostname,
                     diagnostics: extendedDiagnostics, rid: r.trace, kind: r.track, endpoint: extendedDiagnostics ? endpoint(u) : '', itag: r.itag,
                     port: +(u.port || 443), path: (u.pathname.charAt(0) === '/' ? u.pathname : '/' + u.pathname) + u.search,
-                    headers: lines, body: r.body, mode: r.mode, freshConnection: r.retries > 0 });
+                    headers: lines, body: r.body, mode: r.mode, freshConnection: r.retries > 0 || !!r.forceFresh });
                 if (!sent) {
                     moduleFailure(true, true);
                     return;
+                }
+                if (autoCdnFallback && !r.hostFallbackTried && fallbackUrlForRequest(r)) {
+                    (function (req) {
+                        req.fallbackTimer = setTimeout(function () {
+                            req.fallbackTimer = null;
+                            if (requests[req.id] !== req || !req.active || req.status || req.received || req.hostFallbackTried) return;
+                            cdnFailure(req, req.tlsReady ? 'response-wait' : 'tls-wait');
+                            tryRequestHostFallback(req, req.tlsReady ? 'stall-headers' : 'stall-tls', true);
+                        }, CDN_STALL_MS);
+                    }(r));
                 }
             }
             notify();
@@ -350,6 +518,7 @@
         }
         function remove(r) {
             if (r.retryTimer) { clearTimeout(r.retryTimer); r.retryTimer = null; }
+            if (r.fallbackTimer) { clearTimeout(r.fallbackTimer); r.fallbackTimer = null; }
             delete requests[r.id]; releaseSlot(r);
             queue = queue.filter(function (item) { return item !== r; });
             schedulePump();
@@ -372,23 +541,72 @@
             remove(r); r.callback = null;
         }
         function requeue(r) {
+            if (r.retryTimer) { clearTimeout(r.retryTimer); r.retryTimer = null; }
+            if (r.fallbackTimer) { clearTimeout(r.fallbackTimer); r.fallbackTimer = null; }
             delete requests[r.id]; releaseSlot(r);
             r.id = ++sequence; r.queuedAt = Date.now(); r.mediaRecorded = false; requests[r.id] = r; queue.push(r); schedulePump();
             trace(r, 'net.queued', 'attempt=requeued');
         }
         function request(method, url, h, body, callback, guard) {
             var u = resolve(root, url);
-            var r = { id: ++sequence, method: method, url: url, parsed: u, headers: h, body: body, callback: callback, mode: mode, redirects: 0, retries: 0, group: category(u), queuedAt: Date.now(),
+            var originalUrl = url, originalHost = u.hostname.toLowerCase(), originalPathname = u.pathname;
+            var hostFallbackTried = false, pinnedFrom = '', forceFresh = false;
+            var group = category(u);
+            var key = /(?:[?&])id=([^&]+)/.exec(u.search), ei = /(?:[?&])ei=([^&]+)/.exec(u.search), mime = /(?:[?&])mime=([^&]+)/.exec(u.search), itag = /(?:[?&])itag=(\d{1,5})(?:&|$)/.exec(u.search);
+            var nextMediaKey = mediaKey;
+            if (group === 'video' && u.pathname === '/videoplayback') {
+                nextMediaKey = key ? key[1] : (ei ? 'ei:' + ei[1] : mediaKey);
+                if (nextMediaKey !== mediaKey) {
+                    mediaKey = nextMediaKey;
+                    media = { video: 'unknown', audio: 'unknown' }; last.video = 'unknown'; ciphers.video = ciphers.audio = 'unknown';
+                    cdn = { video: { host: '', baseHost: '' }, audio: { host: '', baseHost: '' } };
+                    currentMedia = { mediaKey: mediaKey, host: '', backupHost: '', switched: false, pinnedKeys: [] };
+                    notify();
+                }
+                var fbUrl = fallbackHostUrl(originalUrl);
+                if (fbUrl) {
+                    var fbParsed;
+                    try { fbParsed = resolve(root, fbUrl); } catch (_) {}
+                    if (fbParsed && fbParsed.hostname) {
+                        var fbHost = fbParsed.hostname.toLowerCase();
+                        if (snNode(fbHost) !== snNode(originalHost)) {
+                            currentMedia.mediaKey = mediaKey;
+                            currentMedia.host = originalHost;
+                            currentMedia.backupHost = fbHost;
+                        }
+                    }
+                }
+                var pin = getPin(originalHost);
+                if (pin && snNode(pin.toHost) !== snNode(originalHost)) {
+                    var pinnedUrl = replaceHostUrl(originalUrl, pin.toHost);
+                    if (pinnedUrl) {
+                        var pinnedParsed;
+                        try { pinnedParsed = resolve(root, pinnedUrl); } catch (_) {}
+                        if (pinnedParsed && pinnedParsed.protocol === 'https:') {
+                            var pinKey = snNode(originalHost);
+                            url = pinnedParsed.href;
+                            u = pinnedParsed;
+                            hostFallbackTried = true;
+                            pinnedFrom = pinKey;
+                            forceFresh = true;
+                            currentMedia.switched = true;
+                            if (currentMedia.pinnedKeys.indexOf(pinKey) < 0) currentMedia.pinnedKeys.push(pinKey);
+                        }
+                    }
+                }
+            }
+            var r = { id: ++sequence, method: method, url: url, parsed: u, baseHost: u.hostname.toLowerCase(),
+                originalUrl: originalUrl, originalHost: originalHost, originalPathname: originalPathname,
+                hostFallbackTried: hostFallbackTried, pinnedFrom: pinnedFrom, forceFresh: forceFresh,
+                headers: h, body: body, callback: callback, mode: mode, redirects: 0, retries: 0, group: group, queuedAt: Date.now(),
                 background: (/^sponsor\.ajay\.app$/i.test(u.hostname) && u.pathname === '/api/branding') ||
                     (/(^|\.)youtube\.com$/i.test(u.hostname) && /^\/(api\/stats\/|ptracking(?:\?|$)|generate_204|youtubei\/v1\/log_event)/.test(u.pathname) &&
                     !/^\/api\/stats\/(playback|watchtime)$/.test(u.pathname)) };
-            var key = /(?:[?&])id=([^&]+)/.exec(u.search), mime = /(?:[?&])mime=([^&]+)/.exec(u.search), itag = /(?:[?&])itag=(\d{1,5})(?:&|$)/.exec(u.search);
             r.trace = r.id; r.createdAt = r.queuedAt; r.itag = itag ? +itag[1] : 0; r.guard = guard;
             r.track = r.group === 'api' ? 'api' : mime && /^audio(?:%2f|\/)/i.test(mime[1]) ? 'audio' : mime && /^video(?:%2f|\/)/i.test(mime[1]) ? 'video' : 'unknown';
-            if (r.group === 'video' && u.pathname === '/videoplayback') {
-                r.mediaKey = key ? key[1] : mediaKey;
+            if (r.group === 'video' && originalPathname === '/videoplayback') {
+                r.mediaKey = nextMediaKey;
                 r.mediaKind = mime && /^audio(?:%2f|\/)/i.test(mime[1]) ? 'audio' : 'video';
-                if (r.mediaKey !== mediaKey) { mediaKey = r.mediaKey; media = { video: 'unknown', audio: 'unknown' }; last.video = 'unknown'; ciphers.video = ciphers.audio = 'unknown'; notify(); }
             }
             requests[r.id] = r; queue.push(r);
             trace(r, 'net.queued', 'attempt=initial');
@@ -479,6 +697,7 @@
                 if (r.group !== 'video') record(r.group, r.transport);
                 log.record('tls.connection', r.group + '; ' + m.tls + '; cipher=' + r.cipher + '; verified=true; mode=' + r.mode + '; reused=' + !!m.reused + '; handshakeMs=' + Math.round(m.handshakeMs || 0) + '; rid=' + r.trace + '; id=' + r.id + '; kind=' + r.track);
             } else if (m.type === 'headers') {
+                if (r.fallbackTimer) { clearTimeout(r.fallbackTimer); r.fallbackTimer = null; }
                 var h = headers(m.headers), redirect = h.location && [301, 302, 303, 307, 308].indexOf(m.status) >= 0;
                 r.status = m.status;
                 if (r.group === 'video' && /^audio\//i.test(h['content-type'] || '')) r.track = 'audio';
@@ -495,16 +714,22 @@
                         return;
                     }
                     trace(r, 'net.end', 'reason=redirect; status=' + m.status);
+                    if (next.hostname.toLowerCase() !== r.parsed.hostname.toLowerCase()) { r.transport = ''; r.cipher = ''; r.tlsReady = false; }
                     if (next.host !== r.parsed.host) { delete r.headers.authorization; delete r.headers.cookie; }
                     if ((m.status === 303 && r.method !== 'HEAD') || ((m.status === 301 || m.status === 302) && r.method === 'POST')) {
                         r.method = 'GET'; r.body = new root.ArrayBuffer(0); delete r.headers['content-type'];
                     }
                     r.url = next.href; r.parsed = next; r.group = category(next); requeue(r); return;
                 }
+                if (m.status === 503 && !r.received && r.group === 'video' && r.originalPathname === '/videoplayback') {
+                    if (r.pinnedFrom) unpinHost(r.pinnedFrom);
+                    if (autoCdnFallback && !r.hostFallbackTried && tryRequestHostFallback(r, 'http-503', true)) return;
+                }
                 m.headers = h; m.url = r.url;
                 r.mediaSuccess = m.status === 200 || m.status === 206;
                 if (/^audio\//i.test(h['content-type'] || '')) r.mediaKind = 'audio';
             } else if (m.type === 'done' || m.type === 'error') {
+                if (r.fallbackTimer) { clearTimeout(r.fallbackTimer); r.fallbackTimer = null; }
                 if (m.type === 'error') {
                     var readOnlyYoutube = r.parsed.hostname === 'www.youtube.com' && (
                         r.method === 'GET' ||
@@ -532,13 +757,24 @@
                         }
                         return;
                     }
-                }
-                trace(r, 'net.end', 'reason=' + (m.error || 'done') + '; bytes=' + (r.received || 0) + '; status=' + (r.status || 0) + '; phase=' + (m.diagnostic ? m.diagnostic.phase : 'unknown'));
-                if (m.type === 'error') {
                     var errorReason = /^DNS:/.test(m.error) ? 'dns' : /^TCP(?: read| write)?:/.test(m.error) ? 'tcp' :
                         /^(TLS|SSL|X509)/.test(m.error) ? 'tls' : m.error === 'Truncated HTTP response' ? 'truncated' : m.error === 'timeout' ? 'timeout' : '';
                     if (errorReason) cdnFailure(r, errorReason);
-                } else if (collectProblemCDNs && r.group === 'video' && r.mediaSuccess && r.received > 0) journal.success(r.parsed.hostname);
+                    var fallbackableError = !r.status && !r.received && m.error &&
+                        m.error !== 'abort' && m.error !== 'Connection limit' && m.error !== 'NaCl transport unavailable' &&
+                        m.error !== 'Certificate verification failed' && m.error !== 'Invalid HTTP request' && !/^X509\b/i.test(m.error);
+                    if (fallbackableError && r.pinnedFrom) unpinHost(r.pinnedFrom);
+                    if (fallbackableError && autoCdnFallback && !r.hostFallbackTried &&
+                        tryRequestHostFallback(r, errorReason || 'error', false)) {
+                        nativeTiming(m.diagnostic);
+                        return;
+                    }
+                }
+                trace(r, 'net.end', 'reason=' + (m.error || 'done') + '; bytes=' + (r.received || 0) + '; status=' + (r.status || 0) + '; phase=' + (m.diagnostic ? m.diagnostic.phase : 'unknown'));
+                if (m.type === 'done' && r.group === 'video' && r.mediaSuccess && r.received > 0) {
+                    if (collectProblemCDNs) journal.success(r.parsed.hostname);
+                    if (r.pinnedFrom && hostPins[r.pinnedFrom]) hostPins[r.pinnedFrom].at = Date.now();
+                }
                 nativeTiming(m.diagnostic); remove(r);
                 if (m.type === 'done') stats.completed++;
                 else { stats.errors++; log.record('tls.request-error', r.group + '; ' + m.error); }
@@ -549,11 +785,18 @@
                     trace(r, first ? 'net.first-data' : 'net.progress', 'bytes=' + r.received); r.lastProgress = Date.now();
                 }
                 stats.bytes += m.body.byteLength;
-                if (r.mediaKind && r.mediaSuccess && r.mediaKey === mediaKey && r.transport) {
-                    media[r.mediaKind] = r.transport;
-                    ciphers[r.mediaKind] = r.cipher;
-                    if (r.mediaKind === 'video' && !r.mediaRecorded) { r.mediaRecorded = true; record('video', r.transport); }
-                    else notify();
+                if (r.mediaKind && r.mediaSuccess && r.mediaKey === mediaKey) {
+                    var prevCdn = cdn[r.mediaKind], curHost = r.parsed.hostname.toLowerCase(), curBase = r.baseHost || curHost;
+                    var cdnChanged = prevCdn.host !== curHost || prevCdn.baseHost !== curBase;
+                    if (cdnChanged) cdn[r.mediaKind] = { host: curHost, baseHost: curBase };
+                    if (r.transport) {
+                        media[r.mediaKind] = r.transport;
+                        ciphers[r.mediaKind] = r.cipher;
+                        if (r.mediaKind === 'video' && !r.mediaRecorded) { r.mediaRecorded = true; record('video', r.transport); }
+                        else notify();
+                    } else if (cdnChanged) {
+                        notify();
+                    }
                 }
             }
             r.callback(m);
@@ -582,6 +825,7 @@
             notify();
         }
         var api = { request: request, abort: abort, summary: summary, problemCDNs: journal,
+            cdnCode: cdnCode, cdnTag: cdnTag, fallbackHostUrl: fallbackHostUrl,
             proxyUrl: proxyUrl, rewriteAssetUrls: rewriteAssetUrls, rewriteHtml: rewriteHtml,
             onProxyPromote: function (fn) {
                 if (typeof fn !== 'function') return function () {};
@@ -596,6 +840,66 @@
             setCDNCollection: function (value) {
                 collectProblemCDNs = value === true;
                 journal.resetCandidates(); notify();
+            },
+            setAutoCdnFallback: function (value) {
+                autoCdnFallback = value !== false;
+                if (!autoCdnFallback) clearAutoPins();
+                notify(); log.record('cdn.auto-fallback', autoCdnFallback ? 'on' : 'off');
+            },
+            switchServer: function () {
+                var activeHost = cdn.video.host || currentMedia.host;
+                var backupHost = currentMedia.backupHost;
+                var activeCode = cdnCode(activeHost), backupCode = cdnCode(backupHost);
+                if (backupHost && !currentMedia.switched && currentMedia.host &&
+                    snNode(backupHost) !== snNode(currentMedia.host) &&
+                    (!activeHost || (snNode(backupHost) !== snNode(activeHost) && (!activeCode || activeCode !== backupCode)))) {
+                    var fromHost = currentMedia.host, fromKey = snNode(fromHost), activeKey = snNode(activeHost), switchedInFlight = 0;
+                    pinHost(fromHost, backupHost, true);
+                    if (currentMedia.pinnedKeys.indexOf(fromKey) < 0) currentMedia.pinnedKeys.push(fromKey);
+                    if (activeKey && activeKey !== fromKey && activeKey !== snNode(backupHost)) {
+                        pinHost(activeHost, backupHost, true);
+                        if (currentMedia.pinnedKeys.indexOf(activeKey) < 0) currentMedia.pinnedKeys.push(activeKey);
+                    }
+                    currentMedia.switched = true;
+                    cdn = { video: { host: '', baseHost: '' }, audio: { host: '', baseHost: '' } };
+                    Object.keys(requests).forEach(function (id) {
+                        var req = requests[id];
+                        if (!req || req.status || req.received || req.hostFallbackTried || req.originalPathname !== '/videoplayback') return;
+                        if (snNode(req.originalHost) !== fromKey && req.mediaKey !== currentMedia.mediaKey) return;
+                        if (req.active) {
+                            if (tryRequestHostFallback(req, 'manual', true)) switchedInFlight++;
+                        } else {
+                            var nextUrl = fallbackUrlForRequest(req);
+                            if (nextUrl) {
+                                try {
+                                    var nextParsed = resolve(root, nextUrl);
+                                    if (nextParsed && nextParsed.protocol === 'https:') {
+                                        req.url = nextParsed.href; req.parsed = nextParsed; req.baseHost = nextParsed.hostname.toLowerCase();
+                                        req.hostFallbackTried = true; req.pinnedFrom = fromKey; req.forceFresh = true;
+                                        switchedInFlight++;
+                                    }
+                                } catch (_) {}
+                            }
+                        }
+                    });
+                    if (!switchedInFlight) {
+                        var fromTag = cdnCode(activeHost || fromHost), toTag = cdnCode(backupHost);
+                        log.record('cdn.switch', 'reason=manual-backup' + (fromTag || toTag ? '; cdn=' + (fromTag || '?').toLowerCase() + '>' + (toTag || '?').toLowerCase() : ''));
+                    }
+                    notify();
+                    return { action: 'backup', switchedInFlight: switchedInFlight, targetCdn: cdnCode(backupHost) };
+                }
+                if (currentMedia.host) unpinHost(currentMedia.host);
+                if (currentMedia.pinnedKeys && currentMedia.pinnedKeys.length) {
+                    currentMedia.pinnedKeys.forEach(function (k) { unpinHost(k); });
+                    currentMedia.pinnedKeys = [];
+                }
+                currentMedia.switched = false;
+                cdn = { video: { host: '', baseHost: '' }, audio: { host: '', baseHost: '' } };
+                media = { video: 'unknown', audio: 'unknown' }; last.video = 'unknown'; ciphers.video = ciphers.audio = 'unknown';
+                log.record('cdn.switch', 'reason=manual-refresh');
+                notify();
+                return { action: 'refresh', switchedInFlight: 0, targetCdn: '' };
             },
             diagnosticsEnabled: function () { return extendedDiagnostics; },
             recordWork: function (rid, id, event, detail) {
@@ -629,7 +933,7 @@
                 // Already-open connections retain their negotiated version until playback/reload creates new ones.
                 notify(); log.record('tls.mode', mode);
             },
-            system: function (group) { if (group === 'video' && last.video !== 'unknown') { last.video = 'unknown'; media = { video: 'unknown', audio: 'unknown' }; ciphers.video = ciphers.audio = 'unknown'; notify(); } },
+            system: function (group) { if (group === 'video' && (last.video !== 'unknown' || currentCdnLabel())) { last.video = 'unknown'; media = { video: 'unknown', audio: 'unknown' }; ciphers.video = ciphers.audio = 'unknown'; cdn = { video: { host: '', baseHost: '' }, audio: { host: '', baseHost: '' } }; currentMedia = { mediaKey: '', host: '', backupHost: '', switched: false, pinnedKeys: [] }; notify(); } },
             inspect: function (recordReply) { if (!extendedDiagnostics) return []; if (recordReply) logDiagnosticReply = true; postNative({ type: 'inspect' }); return diagnostics; },
             install: function (win) { install(win, api); }
         };

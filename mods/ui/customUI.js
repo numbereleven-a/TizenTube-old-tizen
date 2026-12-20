@@ -81,6 +81,9 @@ if (window.__legacyDirect && parent.__legacyTLS) {
                     lines[lines.length - 1] += ' · ' + t('legacyNetwork.playerAudio', { transport: label(state.audio) });
                 }
             }
+            if (configRead('showPlayerCDN') && state.cdnLabel) {
+                lines.push(t('legacyNetwork.playerCDN', { cdn: state.cdnLabel }));
+            }
             const display = configRead('sponsorBlockStatusDisplay');
             const availability = !configRead('enableSponsorBlock') ? 'disabled' :
                 window.sponsorblock ? window.sponsorblock.availability : 'checking';

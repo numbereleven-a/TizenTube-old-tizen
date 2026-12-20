@@ -9,7 +9,7 @@ const Logger = require('../web/logger');
 function setup(mode = 'auto', options = { extendedDiagnostics: true }) {
     const listeners = {}, sent = [], timers = new Set();
     const diagnosticSetting = Object.prototype.hasOwnProperty.call(options, 'extendedDiagnostics') ? options.extendedDiagnostics : true;
-    const storage = { value: JSON.stringify({ tlsMode: mode, extendedDiagnostics: diagnosticSetting, collectProblemCDNs: options.collectProblemCDNs }),
+    const storage = { value: JSON.stringify({ tlsMode: mode, extendedDiagnostics: diagnosticSetting, collectProblemCDNs: options.collectProblemCDNs, autoCdnFallback: options.autoCdnFallback }),
         getItem(key) { return key === 'ytaf-configuration' ? this.value : this.cdnValue || null; },
         setItem(key, value) { if (key === 'ytaf-configuration') this.value = value; else this.cdnValue = value; } };
     let module;
@@ -29,6 +29,7 @@ function setup(mode = 'auto', options = { extendedDiagnostics: true }) {
         if (options.timerSchedules) options.timerSchedules.push(ms);
         if (ms === 30000 && options.startupDeadline) options.startupDeadline(callback);
         if (ms === 8000 && options.probeDeadline) options.probeDeadline(callback);
+        if (ms === 7000 && options.cdnStallDeadline) options.cdnStallDeadline(callback);
         const t = setTimeout(() => { timers.delete(t); callback(); }, ms); timers.add(t); return t;
     }, clearTimeout(t) { clearTimeout(t); timers.delete(t); } });
     const transport = win.LegacyTLS.create(container, log);
@@ -948,5 +949,129 @@ test('Read-only YouTube GET/browse retries TCP read -2 before headers while muta
         xhr2.abort();
         await new Promise(resolve => setTimeout(resolve, 320));
         assert.equal(reqs().length, beforeAbort + 1);
+    } finally { env.close(); }
+});
+
+test('CDN codes, redirect labels, automatic mn fallback, pinning and manual switchServer work cleanly', async () => {
+    let stallCallback = null;
+    const env = setup('auto', { extendedDiagnostics: false, cdnStallDeadline: fn => { stallCallback = fn; } });
+    try {
+        const reqs = () => env.sent.filter(m => m.type === 'request');
+        const t = env.transport;
+
+        // Decode all GGC sn- formats and build fallback host URLs.
+        assert.equal(t.cdnCode('rr1---sn-aigzrnse.googlevideo.com'), 'LHR');
+        assert.equal(t.cdnCode('rr6---sn-jvhnu5g-n8vk.googlevideo.com'), 'SVO');
+        assert.equal(t.cdnCode('rr3---sn-aj4g55-51.googlevideo.com'), 'FRA');
+        assert.equal(t.cdnCode('rr4---sn-2oh0j5-5w.googlevideo.com'), 'MUC');
+        assert.equal(t.cdnCode('https://rr2---sn-u15hn5-c5.googlevideo.com/videoplayback?itag=248'), 'AMS');
+        assert.equal(t.cdnCode('rr2---sn-invalid.googlevideo.com'), '');
+        assert.equal(t.cdnTag({ host: 'rr6---sn-jvhnu5g-n8vk.googlevideo.com', baseHost: 'rr4---sn-u14g55-c8.googlevideo.com' }), 'FRA\u2192SVO');
+        assert.equal(t.fallbackHostUrl('https://rr4---sn-u14g55-c8.googlevideo.com/videoplayback?fvip=5&mn=sn-u14g55-c8%2Csn-u15hn5-c5&itag=248'),
+            'https://rr5---sn-u15hn5-c5.googlevideo.com/videoplayback?fvip=5&mn=sn-u14g55-c8%2Csn-u15hn5-c5&itag=248&fallback_count=1');
+        assert.equal(t.fallbackHostUrl('https://rr2---sn-a.googlevideo.com/videoplayback?mn=sn-a,sn-b&fallback_count=1'),
+            'https://rr2---sn-b.googlevideo.com/videoplayback?mn=sn-a,sn-b&fallback_count=2');
+        assert.equal(t.fallbackHostUrl('https://example.test/videoplayback?mn=sn-a,sn-b'), '');
+        assert.equal(t.summary().autoCdnFallback, true);
+
+        // 1. Cross-host 302 redirect resets stale TLS and displays base->cur CDN label.
+        const url1 = 'https://rr4---sn-u14g55-c8.googlevideo.com/videoplayback?id=vid1&fvip=2&mn=sn-u14g55-c8%2Csn-u15hn5-c5&itag=248&mime=video%2Fwebm';
+        const xhr1 = new env.win.XMLHttpRequest(); xhr1.open('GET', url1); xhr1.send();
+        const r1 = reqs().at(-1);
+        env.message({ type: 'tls', id: r1.id, tls: 'TLSv1.3', verified: true, cipher: 'A' });
+        env.message({ type: 'headers', id: r1.id, status: 302, headers: 'Location: https://rr6---sn-jvhnu5g-n8vk.googlevideo.com/videoplayback?id=vid1&itag=248\r\n' });
+        await new Promise(resolve => setTimeout(resolve, 10));
+        const r1b = reqs().at(-1);
+        assert.equal(r1b.host, 'rr6---sn-jvhnu5g-n8vk.googlevideo.com');
+        env.message({ type: 'tls', id: r1b.id, tls: 'TLSv1.2', verified: true, cipher: 'B' });
+        env.message({ type: 'headers', id: r1b.id, status: 206, headers: 'Content-Type: video/webm\r\n' });
+        env.message({ type: 'data', id: r1b.id, body: Uint8Array.from([1, 2]).buffer });
+        env.message({ type: 'done', id: r1b.id });
+        assert.equal(t.summary().video, 'TLS 1.2');
+        assert.equal(t.summary().cdnLabel, 'FRA\u2192SVO');
+
+        // 2. Auto fallback on pre-header stall (7s) switches to mn[1] and pins backup host for subsequent chunks.
+        const url2 = 'https://rr4---sn-aj4g55-51.googlevideo.com/videoplayback?id=vid2&fvip=2&mn=sn-aj4g55-51%2Csn-u15hn5-c5&itag=248&mime=video%2Fwebm';
+        stallCallback = null;
+        const xhr2 = new env.win.XMLHttpRequest(); let loaded2 = false; xhr2.onload = () => { loaded2 = true; };
+        xhr2.open('GET', url2); xhr2.send();
+        assert.equal(reqs().at(-1).host, 'rr4---sn-aj4g55-51.googlevideo.com');
+        assert.equal(typeof stallCallback, 'function');
+        stallCallback();
+        await new Promise(resolve => setTimeout(resolve, 10));
+        const r2b = reqs().at(-1);
+        assert.equal(r2b.host, 'rr2---sn-u15hn5-c5.googlevideo.com');
+        assert.match(r2b.path, /fallback_count=1/);
+        env.message({ type: 'tls', id: r2b.id, tls: 'TLSv1.3', verified: true, cipher: 'A' });
+        env.message({ type: 'headers', id: r2b.id, status: 206, headers: 'Content-Type: video/webm\r\n' });
+        env.message({ type: 'data', id: r2b.id, body: Uint8Array.from([3, 4]).buffer });
+        env.message({ type: 'done', id: r2b.id });
+        assert.equal(loaded2, true);
+        assert.equal(t.summary().cdnLabel, 'AMS');
+        const switchEntry = env.log.read().find(e => e.code === 'cdn.switch');
+        assert.ok(switchEntry && /cdn=fra>ams/.test(switchEntry.detail));
+        assert.doesNotMatch(JSON.stringify(env.log.read()), /sn-aj4g55-51|sn-u15hn5-c5/);
+
+        // Next chunk (even with a different rrN prefix & new ei) immediately uses the sn-node pin.
+        const url2Reload = 'https://rr1---sn-aj4g55-51.googlevideo.com/videoplayback?ei=new1&fvip=2&mn=sn-aj4g55-51%2Csn-u15hn5-c5&itag=248&mime=video%2Fwebm';
+        const xhr2Next = new env.win.XMLHttpRequest(); xhr2Next.open('GET', url2Reload); xhr2Next.send();
+        assert.equal(reqs().at(-1).host, 'rr2---sn-u15hn5-c5.googlevideo.com');
+        assert.equal(t.summary().cdnSwitched, true);
+        xhr2Next.abort();
+
+        // 3. Auto fallback on HTTP 503 switches transparently; disabling autoCdnFallback turns it off.
+        const url3 = 'https://rr4---sn-2oh0j5-5w.googlevideo.com/videoplayback?id=vid3&fvip=1&mn=sn-2oh0j5-5w%2Csn-aigzrnse&itag=248';
+        const xhr3 = new env.win.XMLHttpRequest(); let loaded3 = false; xhr3.onload = () => { loaded3 = true; };
+        xhr3.open('POST', url3); xhr3.send(Uint8Array.from([9]));
+        const r3 = reqs().at(-1);
+        env.message({ type: 'headers', id: r3.id, status: 503, headers: '' });
+        await new Promise(resolve => setTimeout(resolve, 10));
+        const r3b = reqs().at(-1);
+        assert.equal(r3b.host, 'rr1---sn-aigzrnse.googlevideo.com');
+        env.message({ type: 'headers', id: r3b.id, status: 200, headers: '' });
+        env.message({ type: 'data', id: r3b.id, body: Uint8Array.from([5]).buffer });
+        env.message({ type: 'done', id: r3b.id });
+        assert.equal(loaded3, true);
+        assert.equal(t.summary().cdnLabel, 'LHR');
+
+        t.setAutoCdnFallback(false);
+        assert.equal(t.summary().autoCdnFallback, false);
+        const xhr3Off = new env.win.XMLHttpRequest(); let statusOff = 0; xhr3Off.onload = () => { statusOff = xhr3Off.status; };
+        xhr3Off.open('GET', url3); xhr3Off.send();
+        assert.equal(reqs().at(-1).host, 'rr4---sn-2oh0j5-5w.googlevideo.com', 'Disabling auto fallback clears auto pins');
+        env.message({ type: 'headers', id: reqs().at(-1).id, status: 503, headers: '' });
+        env.message({ type: 'done', id: reqs().at(-1).id });
+        assert.equal(statusOff, 503);
+
+        // 4. Manual switchServer works even when auto fallback is off: 1st switches in-flight to backup, 2nd requests refresh.
+        const url4 = 'https://rr4---sn-u14g55-c8.googlevideo.com/videoplayback?id=vid4&fvip=2&mn=sn-u14g55-c8%2Csn-u15hn5-c5&itag=248';
+        const xhr4 = new env.win.XMLHttpRequest(); xhr4.open('GET', url4); xhr4.send();
+        assert.equal(reqs().at(-1).host, 'rr4---sn-u14g55-c8.googlevideo.com');
+        const res1 = t.switchServer();
+        assert.equal(res1.action, 'backup');
+        assert.equal(res1.switchedInFlight, 1);
+        assert.equal(res1.targetCdn, 'AMS');
+        await new Promise(resolve => setTimeout(resolve, 10));
+        assert.equal(reqs().at(-1).host, 'rr2---sn-u15hn5-c5.googlevideo.com');
+        xhr4.abort();
+
+        const res2 = t.switchServer();
+        assert.equal(res2.action, 'refresh');
+        const xhr4After = new env.win.XMLHttpRequest(); xhr4After.open('GET', url4); xhr4After.send();
+        assert.equal(reqs().at(-1).host, 'rr4---sn-u14g55-c8.googlevideo.com', 'Refresh clears manual pin');
+        xhr4After.abort();
+
+        // 5. If active delivery is already in the same PoP as backupHost (e.g. SABR redirect), switchServer skips backup and refreshes.
+        const url5 = 'https://rr2---sn-aigzrnse.googlevideo.com/videoplayback?id=vid5&fvip=4&mn=sn-aigzrnse%2Csn-aj4g55-51&itag=248';
+        const xhr5 = new env.win.XMLHttpRequest(); xhr5.open('GET', url5); xhr5.send();
+        const r5 = reqs().at(-1);
+        env.message({ type: 'headers', id: r5.id, status: 302, headers: 'Location: https://rr4---sn-u14g55-c8.googlevideo.com/videoplayback?id=vid5&itag=248\r\n' });
+        await new Promise(resolve => setTimeout(resolve, 10));
+        const r5b = reqs().at(-1);
+        env.message({ type: 'headers', id: r5b.id, status: 200, headers: 'Content-Type: video/webm\r\n' });
+        env.message({ type: 'data', id: r5b.id, body: Uint8Array.from([7]).buffer });
+        env.message({ type: 'done', id: r5b.id });
+        assert.equal(t.summary().cdnLabel, 'LHR\u2192FRA');
+        assert.equal(t.switchServer().action, 'refresh');
     } finally { env.close(); }
 });

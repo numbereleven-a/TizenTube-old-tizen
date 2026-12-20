@@ -33,13 +33,17 @@
     "proxyAssetsDesc": "«Авто» включает локальный прокси 127.0.0.1 только при сбое TLS 1.2 для проблемного хоста. «Всегда» — для всех ассетов. Для скриптов нужен перезапуск.",
     "proxyModes": { "auto": "Авто (при сбое TLS 1.2)", "on": "Всегда (через NaCl TLS)", "off": "Отключено" },
     "proxyState": { "standby": "ожидание", "off": "выкл", "unavailable": "недоступен" },
+    "autoCdnFallback": "Запасной CDN YouTube",
+    "autoCdnFallbackDesc": "Автоматически переключаться при сбое сервера",
     "title": "Соединение TLS",
     "status": "API (NaCl): {{api}} · Видео (NaCl): {{video}} · Прокси (NaCl): {{proxy}}",
     "scope": "Для новых HTTPS-запросов NaCl. Перезапустите видео для смены соединений. Не влияет на встроенный браузер ТВ.",
     "playerVideo": "Googlevideo: {{transport}}",
     "playerAudio": "Аудио: {{transport}}",
+    "playerCDN": "CDN: {{cdn}}",
     "indicators": "Индикаторы плеера",
     "showProtocol": "Показывать протокол воспроизведения",
+    "showCDN": "Показывать сервер CDN",
     "showSponsorStatus": "Показывать доступность SponsorBlock",
     "statusDisplay": { "never": "Не показывать", "unavailable": "Только когда недоступен", "always": "Всегда" },
     "sponsorStatus": { "checking": "SponsorBlock: проверка…", "available": "SponsorBlock: доступен", "unavailable": "SponsorBlock: недоступен", "disabled": "SponsorBlock: выключен" },
@@ -339,7 +343,12 @@
             "button": "Поделиться",
             "qrCodeScanMessage": "Отсканируйте QR-код ниже, чтобы поделиться этим видео."
         },
-        "screenOff": "Выключить экран"
+        "screenOff": "Выключить экран",
+        "switchServer": {
+            "button": "Сменить сервер",
+            "switchingBackup": "Переключение на запасной сервер…",
+            "requestingOther": "Запрос другого сервера…"
+        }
     },
     "toasts": {
         "videoAddedToQueue": "Видео добавлено в очередь.",

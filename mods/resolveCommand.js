@@ -96,6 +96,30 @@ export function patchResolveCommand() {
                         }
                     }
 
+                    if (window.__legacyDirect && typeof parent !== 'undefined' && parent && parent.__legacyTLS &&
+                        typeof parent.__legacyTLS.switchServer === 'function') {
+                        const cdn = parent.__legacyTLS.summary().cdnLabel;
+                        items.splice(2, 0,
+                            buttonItem(
+                                {
+                                    title: t('player.switchServer.button'),
+                                    subtitle: cdn ? t('legacyNetwork.playerCDN', { cdn }) : undefined
+                                },
+                                { icon: 'REPLAY' }, [
+                                {
+                                    signalAction: {
+                                        signal: 'POPUP_BACK'
+                                    }
+                                },
+                                {
+                                    customAction: {
+                                        action: 'TT_SWITCH_SERVER'
+                                    }
+                                }
+                            ])
+                        );
+                    }
+
                     cmd.openPopupAction.popup.overlaySectionRenderer.overlay.overlayTwoPanelRenderer.actionPanel.overlayPanelRenderer.content.overlayPanelItemListRenderer.items.splice(2, 0,
                         buttonItem(
                             { title: t('player.miniPlayer') },
@@ -226,6 +250,9 @@ function customAction(action, parameters) {
             break;
         case 'TT_SPEED_SETTINGS_SHOW':
             speedSettings();
+            break;
+        case 'TT_SWITCH_SERVER':
+            switchCdnServer();
             break;
         case 'UPDATE_REMIND_LATER':
             configWrite('dontCheckUpdateUntil', parameters);
@@ -394,4 +421,108 @@ function extractText(text) {
     if (text.content) return text.content;
     if (Array.isArray(text.runs)) return text.runs.map((run) => run?.text ?? '').join('');
     return String(text);
+}
+
+function findPlayerService() {
+    if (!window._yttv) return null;
+    for (const key in window._yttv) {
+        const entry = window._yttv[key];
+        if (entry && entry.mappings && typeof entry.mappings.get === 'function') {
+            const svc = entry.mappings.get('PlayerService');
+            if (svc) return svc;
+        }
+    }
+    return null;
+}
+
+function reloadCurrentVideo(videoId, startTime, wasPaused, isLive) {
+    const video = document.querySelector('video');
+    const playerService = findPlayerService();
+    const loadedConfig = playerService?.loadedPlaybackConfig;
+    const targetId = videoId || loadedConfig?.watchEndpoint?.videoId;
+    if (!targetId) return false;
+    let started = false;
+    if (loadedConfig?.watchEndpoint && typeof playerService.loadVideo === 'function') {
+        const watchEndpoint = Object.assign({}, loadedConfig.watchEndpoint);
+        if (!isLive && startTime > 0) watchEndpoint.startTimeSeconds = startTime;
+        else delete watchEndpoint.startTimeSeconds;
+        const nextConfig = Object.assign({}, loadedConfig, { watchEndpoint });
+        playerService.loadVideo(nextConfig);
+        started = true;
+    }
+    if (!started) {
+        const html5Player = document.querySelector('.html5-video-player');
+        if (html5Player && typeof html5Player.loadVideoById === 'function') {
+            html5Player.loadVideoById(isLive ? { videoId: targetId } : { videoId: targetId, startSeconds: startTime });
+            started = true;
+        }
+    }
+    if (!started) {
+        const watchEndpoint = { videoId: targetId };
+        if (!isLive && startTime > 0) watchEndpoint.startTimeSeconds = startTime;
+        resolveCommand({ watchEndpoint });
+        started = true;
+    }
+    if (started && wasPaused && video) {
+        let settled = false;
+        let recheckTimer = null;
+        const armedAt = Date.now();
+        const cleanup = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(pauseTimer);
+            clearTimeout(recheckTimer);
+            video.removeEventListener('playing', onPlaying);
+            document.removeEventListener('keydown', onUserKey, true);
+        };
+        const onUserKey = () => { cleanup(); };
+        const pauseNow = () => {
+            const currentId = document.querySelector('.html5-video-player')?.getVideoData?.()?.video_id;
+            if (currentId && currentId !== targetId) return false;
+            try {
+                const p = document.querySelector('.html5-video-player');
+                if (p && typeof p.pauseVideo === 'function') p.pauseVideo();
+                else video.pause();
+                return true;
+            } catch (_) { return false; }
+        };
+        const onPlaying = () => {
+            if (Date.now() - armedAt < 250) return;
+            pauseNow();
+            clearTimeout(recheckTimer);
+            recheckTimer = setTimeout(() => {
+                if (settled) return;
+                if (!video.paused) pauseNow();
+                cleanup();
+            }, 350);
+        };
+        const pauseTimer = setTimeout(cleanup, 12000);
+        document.addEventListener('keydown', onUserKey, true);
+        video.addEventListener('playing', onPlaying);
+    }
+    return started;
+}
+
+function switchCdnServer() {
+    if (!window.__legacyDirect || typeof parent === 'undefined' || !parent || !parent.__legacyTLS ||
+        typeof parent.__legacyTLS.switchServer !== 'function') return;
+    const video = document.querySelector('video');
+    const html5Player = document.querySelector('.html5-video-player');
+    const videoData = html5Player?.getVideoData?.();
+    const videoId = videoData?.video_id;
+    const isLive = !!(videoData?.isLive || (video && video.duration === Infinity));
+    const rawTime = html5Player && typeof html5Player.getCurrentTime === 'function'
+        ? html5Player.getCurrentTime()
+        : (video ? video.currentTime : 0);
+    const currentTime = Number.isFinite(rawTime) && rawTime > 0 ? Math.floor(rawTime) : 0;
+    const playerState = html5Player && typeof html5Player.getPlayerState === 'function' ? html5Player.getPlayerState() : null;
+    const wasPaused = playerState !== null ? playerState === 2 : !!(video && video.paused && video.readyState >= 2);
+    const result = parent.__legacyTLS.switchServer();
+    if (result && result.action === 'backup') {
+        showToast(t('player.switchServer.button'), t('player.switchServer.switchingBackup'));
+        if (!result.switchedInFlight) reloadCurrentVideo(videoId, currentTime, wasPaused, isLive);
+    } else {
+        showToast(t('player.switchServer.button'), t('player.switchServer.requestingOther'));
+        reloadCurrentVideo(videoId, currentTime, wasPaused, isLive);
+    }
 }

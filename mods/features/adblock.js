@@ -16,6 +16,30 @@ import { getQueuedVideoId } from '../utils/videoCards.js';
  *
  * Seems like for now dropping just the adPlacements is enough for YouTube TV
  */
+function isLegacyDeviceWarning(alert) {
+  if (!window.__legacyDirect || !alert || !alert.dismissButton) return false;
+  if (alert.icon?.iconType !== 'INFO_OUTLINE') return false;
+  const buttons = Array.isArray(alert.actionButtons) ? alert.actionButtons : [];
+  return buttons.some((b) => {
+    const cmd = b?.buttonRenderer?.command;
+    const cmds = Array.isArray(cmd?.commandExecutorCommand?.commands) ? cmd.commandExecutorCommand.commands : (cmd ? [cmd] : []);
+    return cmds.some((c) => !!c?.showEngagementPanelEndpoint?.engagementPanel?.engagementPanelSectionListRenderer);
+  });
+}
+
+function filterLegacyDeviceWarning(sectionList) {
+  if (!sectionList || !Array.isArray(sectionList.contents)) return;
+  const before = sectionList.contents;
+  const removedBeforeSelected = typeof sectionList.selectedIndex === 'number'
+    ? before.slice(0, sectionList.selectedIndex).filter((elm) => isLegacyDeviceWarning(elm?.alertWithActionsRenderer)).length
+    : 0;
+  const filtered = before.filter((elm) => !isLegacyDeviceWarning(elm?.alertWithActionsRenderer));
+  if (filtered.length !== before.length) {
+    sectionList.contents = filtered;
+    if (removedBeforeSelected > 0) sectionList.selectedIndex = Math.max(0, sectionList.selectedIndex - removedBeforeSelected);
+  }
+}
+
 const origParse = JSON.parse;
 JSON.parse = function () {
   const r = origParse.apply(this, arguments);
@@ -62,6 +86,7 @@ JSON.parse = function () {
       r?.contents?.tvBrowseRenderer?.content?.tvSurfaceContentRenderer?.content
         ?.sectionListRenderer?.contents
     ) {
+      filterLegacyDeviceWarning(r.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.sectionListRenderer);
       if (!signinReminderEnabled) {
         r.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.sectionListRenderer.contents =
           r.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.sectionListRenderer.contents.filter(
@@ -121,6 +146,7 @@ JSON.parse = function () {
     // DeArrow Implementation. I think this is the best way to do it. (DOM manipulation would be a pain)
 
     if (r?.contents?.sectionListRenderer?.contents) {
+      filterLegacyDeviceWarning(r.contents.sectionListRenderer);
       processShelves(r.contents.sectionListRenderer.contents);
     }
 
@@ -156,6 +182,7 @@ JSON.parse = function () {
           const tab = section.tabs[j];
           const content = tab.tabRenderer.content?.tvSurfaceContentRenderer?.content;
           if (content?.sectionListRenderer?.contents) {
+            filterLegacyDeviceWarning(content.sectionListRenderer);
             const index = section.tabs.indexOf(tab);
             const clone = content.sectionListRenderer.contents;
             processShelves(clone);

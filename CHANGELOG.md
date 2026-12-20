@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.5.7
+
+### Network and CDN
+
+- Added automatic fallback to YouTube's backup CDN host (`mn` / `fvip` with `fallback_count=1`) on network/TLS failures, `HTTP 503` errors, and 7-second pre-header stalls, with temporary backup host pinning and a toggle in **TLS connection -> Backup YouTube CDN** (enabled by default).
+- Reset tracked TLS state on cross-host redirects.
+
+### Playback and UI
+
+- Added a **Switch server** action to the player settings menu showing the active CDN location; the first press switches to the backup CDN host and the second requests another server while preserving playback position and pause state.
+- Added compact CDN location display (e.g. `CDN: FRA→SVO`) to the player overlay with an independent toggle in **Player indicators -> Show CDN server** (enabled by default) and sanitized 3-letter tags in diagnostic logs.
+- Hid YouTube's dismissible unsupported-device banner on legacy TVs without affecting regular error alerts.
+
 ## v2.5.6
 
 ### Startup and Network

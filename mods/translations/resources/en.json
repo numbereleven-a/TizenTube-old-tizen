@@ -33,13 +33,17 @@
     "proxyAssetsDesc": "Auto uses the local 127.0.0.1 proxy only when direct TLS 1.2 fails for a host. Always proxies all supported assets. Reload to apply to loaded scripts.",
     "proxyModes": { "auto": "Auto (only on TLS 1.2 failure)", "on": "Always (via NaCl TLS)", "off": "Off" },
     "proxyState": { "standby": "standby", "off": "off", "unavailable": "unavailable" },
+    "autoCdnFallback": "Backup YouTube CDN",
+    "autoCdnFallbackDesc": "Automatically switch on server failure",
     "title": "TLS connection",
     "status": "API (NaCl): {{api}} · Video (NaCl): {{video}} · Proxy (NaCl): {{proxy}}",
     "scope": "Applies to new NaCl HTTPS requests. Restart playback to replace existing connections. Does not affect the built-in TV browser.",
     "playerVideo": "Googlevideo: {{transport}}",
     "playerAudio": "Audio: {{transport}}",
+    "playerCDN": "CDN: {{cdn}}",
     "indicators": "Player indicators",
     "showProtocol": "Show playback protocol",
+    "showCDN": "Show CDN server",
     "showSponsorStatus": "Show SponsorBlock availability",
     "statusDisplay": { "never": "Never", "unavailable": "Only when unavailable", "always": "Always" },
     "sponsorStatus": { "checking": "SponsorBlock: checking…", "available": "SponsorBlock: available", "unavailable": "SponsorBlock: unavailable", "disabled": "SponsorBlock: disabled" },
@@ -339,7 +343,12 @@
             "button": "Share",
             "qrCodeScanMessage": "Scan the QR code below to share this video."
         },
-        "screenOff": "Turn off screen"
+        "screenOff": "Turn off screen",
+        "switchServer": {
+            "button": "Switch server",
+            "switchingBackup": "Switching to backup server…",
+            "requestingOther": "Requesting another server…"
+        }
     },
     "videoMenu": {
         "notInterested": "Not interested",

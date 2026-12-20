@@ -180,6 +180,32 @@ test('Player CDN counter respects its independent setting and stays hidden at ze
     assert.equal(badge.style.display,'none');
 });
 
+test('Player CDN indicator respects its independent setting and hides when empty', () => {
+    let tick, showCdn = true, showProtocol = false;
+    const state = { cdnProblems: 0, cdnAddedAt: 0, video: 'TLS 1.3', cdnLabel: '' };
+    const controls = { classList: { contains: () => false }, querySelectorAll: () => [], __instance: {} };
+    const badge = { style: {}, textContent: '' };
+    const source = fs.readFileSync(path.resolve(__dirname, '../../mods/ui/customUI.js'), 'utf8').replace(/^import[^\n]*\n/gm, '');
+    vm.runInNewContext(source, {
+        window: { __legacyDirect: true, addEventListener() {}, getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) },
+        parent: { __legacyTLS: { summary: () => state } }, setInterval: fn => { tick = fn; },
+        document: { readyState: 'loading', querySelector: selector => selector === 'ytlr-player-actions-container' ? controls : selector === '.tt-media-transport' ? badge : null },
+        configRead: key => key === 'showPlayerCDN' ? showCdn : key === 'showPlayerProtocol' ? showProtocol : key === 'sponsorBlockStatusDisplay' ? 'never' : false,
+        t: (key, args) => key + (args && args.cdn ? ':' + args.cdn : '')
+    });
+    tick();
+    assert.equal(badge.textContent, '');
+    assert.equal(badge.style.display, 'none');
+    state.cdnLabel = 'FRA\u2192SVO';
+    tick();
+    assert.equal(badge.textContent, 'legacyNetwork.playerCDN:FRA\u2192SVO');
+    assert.equal(badge.style.display, 'block');
+    showCdn = false;
+    tick();
+    assert.equal(badge.textContent, '');
+    assert.equal(badge.style.display, 'none');
+});
+
 test('Player shortcuts align beside Previous and Next without position drift', () => {
     const source=fs.readFileSync(path.resolve(__dirname,'../../mods/ui/customUI.js'),'utf8').replace(/^import[^\n]*\n/gm,'');
     const align=vm.runInNewContext(source+'\nalignPlayerShortcuts;',{
@@ -230,6 +256,82 @@ test('Playback settings route both speed icons to the custom menu and preserve u
         assert.equal(renderer.subtitle.simpleText, 'player.withTizenTube');
     }
     assert.deepEqual(renderers[2].serviceEndpoint, { original: true });
+});
+
+test('Playback settings include Switch server with CDN subtitle and preserve position and pause state on switch', () => {
+    const source = fs.readFileSync(path.resolve(__dirname, '../../mods/resolveCommand.js'), 'utf8')
+        .replace(/^import[^\n]*\n/gm, '').replace(/^export default /gm, '').replace(/^export /gm, '');
+    const toasts = [], loadedConfigs = [];
+    let switchResult = { action: 'backup', switchedInFlight: 1 }, pauseCount = 0;
+    const videoListeners = {};
+    const video = {
+        currentTime: 77.9, duration: 300, paused: true, readyState: 4,
+        addEventListener(type, fn) { videoListeners[type] = fn; },
+        removeEventListener(type, fn) { if (videoListeners[type] === fn) delete videoListeners[type]; },
+        pause() { pauseCount++; }
+    };
+    const html5Player = {
+        getVideoData: () => ({ video_id: 'cdnVid01', isLive: false }),
+        getCurrentTime: () => 77.9,
+        getPlayerState: () => 2,
+        pauseVideo() { pauseCount++; }
+    };
+    const playerService = {
+        loadedPlaybackConfig: { watchEndpoint: { videoId: 'cdnVid01', playlistId: 'PL1' } },
+        loadVideo(cfg) { loadedConfigs.push(cfg); }
+    };
+    const window = {
+        __legacyDirect: true,
+        _yttv: {
+            app: {
+                instance: { resolveCommand(cmd) { return cmd; } },
+                mappings: new Map([['PlayerService', playerService]])
+            }
+        }
+    };
+    const parent = {
+        __legacyTLS: {
+            summary: () => ({ cdnLabel: 'FRA\u2192SVO' }),
+            switchServer: () => switchResult
+        }
+    };
+    let now = 1000;
+    vm.runInNewContext(source + '\npatchResolveCommand();', {
+        window, parent, setTimeout, clearTimeout, Date: { now: () => now },
+        document: {
+            querySelector: sel => sel === 'video' ? video : sel === '.html5-video-player' ? html5Player : null,
+            addEventListener() {}, removeEventListener() {}
+        },
+        showToast: (title, sub) => toasts.push([title, sub]),
+        t: (key, args) => key + (args && args.cdn ? ':' + args.cdn : ''),
+        buttonItem: (title, icon, commands) => ({ title, icon, commands })
+    });
+    const items = ['SLOW_MOTION_VIDEO', 'SETTINGS'].map(iconType => ({ compactLinkRenderer: { icon: { iconType }, serviceEndpoint: {} } }));
+    const cmd = { openPopupAction: { uniqueId: 'playback-settings', popup: { overlaySectionRenderer: { overlay: {
+        overlayTwoPanelRenderer: { actionPanel: { overlayPanelRenderer: { content: { overlayPanelItemListRenderer: { items } } } } }
+    } } } } };
+    window._yttv.app.instance.resolveCommand(cmd);
+    const switchBtn = items.find(i => i.title && i.title.title === 'player.switchServer.button');
+    assert.ok(switchBtn);
+    assert.equal(switchBtn.title.subtitle, 'legacyNetwork.playerCDN:FRA\u2192SVO');
+    assert.equal(switchBtn.icon.icon, 'REPLAY');
+
+    // 1st click with stalled in-flight request -> switches without reloading player.
+    window._yttv.app.instance.resolveCommand({ customAction: { action: 'TT_SWITCH_SERVER' } });
+    assert.equal(loadedConfigs.length, 0);
+    assert.deepEqual(toasts.at(-1), ['player.switchServer.button', 'player.switchServer.switchingBackup']);
+
+    // 2nd click (refresh) -> reloads with saved timestamp & playlist, re-applies pause on playing.
+    switchResult = { action: 'refresh', switchedInFlight: 0 };
+    window._yttv.app.instance.resolveCommand({ customAction: { action: 'TT_SWITCH_SERVER' } });
+    assert.equal(loadedConfigs.length, 1);
+    assert.equal(loadedConfigs[0].watchEndpoint.videoId, 'cdnVid01');
+    assert.equal(loadedConfigs[0].watchEndpoint.playlistId, 'PL1');
+    assert.equal(loadedConfigs[0].watchEndpoint.startTimeSeconds, 77);
+    assert.deepEqual(toasts.at(-1), ['player.switchServer.button', 'player.switchServer.requestingOther']);
+    now += 300;
+    videoListeners.playing();
+    assert.equal(pauseCount, 1);
 });
 
 test('Guide JSON hook accepts unrelated values and preserves unknown guide entries', () => {
@@ -1091,4 +1193,51 @@ test('Auto promotes scripts on failed HTTP probes or timeouts and allows time fo
         assert.equal(promoted, true);
         assert.equal(requests.at(-1).url, tv.url);
     }
+});
+
+test('Legacy device deprecation banner is removed from browse sections without dropping unrelated alerts', () => {
+    const source = fs.readFileSync(path.resolve(__dirname, '../../mods/features/adblock.js'), 'utf8')
+        .replace(/^import[^\n]*\n/gm, '');
+    const context = {
+        window: { __legacyDirect: true, queuedVideos: { videos: [] }, addEventListener() {}, location: {} },
+        configRead: key => key === 'enableAdBlock' || key === 'enableShorts',
+        t: k => k,
+        PatchSettings() {}, resolveCommand() {}, getQueuedVideoId: () => '',
+        longPressData() {}, MenuServiceItemRenderer() {}, ShelfRenderer() {}, TileRenderer() {}, ButtonRenderer() {},
+        findFeedbackToken() {}, Chapters() {}, console
+    };
+    context.window.JSON = { parse: JSON.parse, stringify: JSON.stringify };
+    vm.runInNewContext(source, context);
+    const deprecationAlert = {
+        alertWithActionsRenderer: {
+            icon: { iconType: 'INFO_OUTLINE' },
+            dismissButton: { buttonRenderer: {} },
+            actionButtons: [{
+                buttonRenderer: {
+                    command: { commandExecutorCommand: { commands: [{ showEngagementPanelEndpoint: { engagementPanel: { engagementPanelSectionListRenderer: {} } } }] } }
+                }
+            }]
+        }
+    };
+    const errorAlert = { alertWithActionsRenderer: { icon: { iconType: 'ERROR' } } };
+    const shelf = { shelfRenderer: { content: { horizontalListRenderer: { items: [] } } } };
+    const payload = {
+        contents: {
+            tvBrowseRenderer: {
+                content: {
+                    tvSurfaceContentRenderer: {
+                        content: {
+                            sectionListRenderer: { selectedIndex: 1, contents: [deprecationAlert, shelf, errorAlert] }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    const parsed = context.window.JSON.parse(JSON.stringify(payload));
+    const list = parsed.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.sectionListRenderer;
+    assert.equal(list.contents.length, 2);
+    assert.equal(list.contents[0].shelfRenderer !== undefined, true);
+    assert.equal(list.contents[1].alertWithActionsRenderer.icon.iconType, 'ERROR');
+    assert.equal(list.selectedIndex, 0);
 });

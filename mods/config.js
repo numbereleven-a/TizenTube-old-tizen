@@ -17,10 +17,12 @@ const defaultConfig = {
   preferredVideoQuality: 'auto',
   tlsMode: 'auto',
   proxyDomAssets: 'auto',
+  autoCdnFallback: true,
   extendedDiagnostics: false,
   collectProblemCDNs: false,
   showCDNCount: true,
   showPlayerProtocol: true,
+  showPlayerCDN: true,
   sponsorBlockStatusDisplay: 'unavailable',
   enableDeArrow: true,
   enableDeArrowThumbnails: false,
@@ -132,6 +134,7 @@ export function configWrite(key, value) {
   saveConfig();
   if (key === 'tlsMode' && window.__legacyDirect && parent.__legacyTLS) parent.__legacyTLS.setMode(value);
   if (key === 'proxyDomAssets' && window.__legacyDirect && parent.__legacyTLS && typeof parent.__legacyTLS.setAssetProxy === 'function') parent.__legacyTLS.setAssetProxy(value);
+  if (key === 'autoCdnFallback' && window.__legacyDirect && parent.__legacyTLS && typeof parent.__legacyTLS.setAutoCdnFallback === 'function') parent.__legacyTLS.setAutoCdnFallback(value);
   if (key === 'extendedDiagnostics' && window.__legacyDirect && parent.__legacyTLS) parent.__legacyTLS.setDiagnostics(value);
   if (key === 'collectProblemCDNs' && window.__legacyDirect && parent.__legacyTLS) parent.__legacyTLS.setCDNCollection(value);
   configChangeEmitter.dispatchEvent(new CustomEvent('configChange', { detail: { key, value } }));

@@ -110,6 +110,11 @@ export default function modernUI(update, parameters) {
                         name: t('legacyNetwork.proxyModes.' + mode),
                         key: 'proxyDomAssets', value: mode
                     }))
+                },
+                {
+                    name: t('legacyNetwork.autoCdnFallback'),
+                    subtitle: t('legacyNetwork.autoCdnFallbackDesc'),
+                    value: 'autoCdnFallback'
                 }
             ]
         } : null,
@@ -121,6 +126,7 @@ export default function modernUI(update, parameters) {
             options: [
                 { name: t('cdnJournal.showCount'), value: 'showCDNCount' },
                 { name: t('legacyNetwork.showProtocol'), value: 'showPlayerProtocol' },
+                { name: t('legacyNetwork.showCDN'), value: 'showPlayerCDN' },
                 {
                     name: t('legacyNetwork.showSponsorStatus'), value: null,
                     menuId: 'tt-sponsor-status-display',
