@@ -10,7 +10,7 @@ The app runs entirely on the TV. It loads the YouTube TV interface directly and 
 
 | TV | Tizen | Firmware | Confirmed operation |
 |---|---|---|---|
-| Samsung UE50KU6000 (KU6000 series) | 2.4.0 | T-JZL6DEUC-1260.1 | YouTube playback over TLS 1.3 |
+| Samsung UE50KU6000 (KU6000 series) | 2.4.0 | T-JZL6DEUC-1260.1 | YouTube playback over TLS 1.3 and QUIC/HTTP/3 |
 | Samsung UE32M5550AU (M5550 series) | 3.0 | T-KTSDEUC family | Application operation and YouTube playback over TLS 1.3 |
 
 | | |
