@@ -64,8 +64,8 @@
             !info.proxy ? 'unavailable' :
             info.proxyMode === 'auto' && (!info.proxyPromoted || !info.proxyPromoted.length) ? 'standby' :
             info.proxyTls && info.proxyTls !== 'unknown' ? info.proxyTls : 'standby';
-        document.getElementById('tls-summary').textContent = 'Mode: ' + info.mode + ' · API (NaCl): ' + apiTls +
-            ' · Video (NaCl): ' + videoTls + ' · Proxy (NaCl): ' + proxyState;
+        document.getElementById('tls-summary').textContent = 'Mode: ' + info.mode + ' · QUIC: ' + (info.quicMode || 'fallback') +
+            ' · API (NaCl): ' + apiTls + ' · Video (NaCl): ' + videoTls + ' · Proxy (NaCl): ' + proxyState;
     });
     window.__legacyTLS = tlsTransport;
     tlsTransport.install(window);

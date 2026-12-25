@@ -1,5 +1,7 @@
 Native HTTPS transport:
 Mbed TLS 3.6.7 — Apache License 2.0 (LICENSE-MbedTLS.txt).
+picoquic — MIT License (LICENSE-picoquic.txt).
+picotls — MIT License (LICENSE-picotls.txt).
 Samsung Native Client SDK Pepper 42 — notices in NOTICE-NaCl.txt.
 Mozilla public CA bundle, exported by curl — MPL 2.0 (LICENSE-CA.txt).
 The corresponding CA source is included as ca-roots.pem.

@@ -16,6 +16,7 @@ const defaultConfig = {
   videoSpeed: 1,
   preferredVideoQuality: 'auto',
   tlsMode: 'auto',
+  quicMode: 'fallback',
   proxyDomAssets: 'auto',
   autoCdnFallback: true,
   extendedDiagnostics: false,
@@ -99,6 +100,7 @@ Object.keys(defaultConfig).forEach(key => {
 if (!(localConfig.videoSpeed > 0 && localConfig.videoSpeed <= 5)) localConfig.videoSpeed = defaultConfig.videoSpeed;
 if (!(localConfig.speedSettingsIncrement > 0 && localConfig.speedSettingsIncrement <= 5)) localConfig.speedSettingsIncrement = defaultConfig.speedSettingsIncrement;
 if (!['auto', '1.2', '1.3'].includes(localConfig.tlsMode)) localConfig.tlsMode = defaultConfig.tlsMode;
+if (!['prefer', 'fallback', 'off'].includes(localConfig.quicMode)) localConfig.quicMode = defaultConfig.quicMode;
 if (savedConfig.proxyDomAssets === false) localConfig.proxyDomAssets = 'off';
 else if (!['auto', 'on', 'off'].includes(localConfig.proxyDomAssets)) localConfig.proxyDomAssets = defaultConfig.proxyDomAssets;
 repairTLS = savedConfig.tlsMode !== localConfig.tlsMode;
@@ -133,6 +135,7 @@ export function configWrite(key, value) {
   localConfig[key] = value;
   saveConfig();
   if (key === 'tlsMode' && window.__legacyDirect && parent.__legacyTLS) parent.__legacyTLS.setMode(value);
+  if (key === 'quicMode' && window.__legacyDirect && parent.__legacyTLS && typeof parent.__legacyTLS.setQuicMode === 'function') parent.__legacyTLS.setQuicMode(value);
   if (key === 'proxyDomAssets' && window.__legacyDirect && parent.__legacyTLS && typeof parent.__legacyTLS.setAssetProxy === 'function') parent.__legacyTLS.setAssetProxy(value);
   if (key === 'autoCdnFallback' && window.__legacyDirect && parent.__legacyTLS && typeof parent.__legacyTLS.setAutoCdnFallback === 'function') parent.__legacyTLS.setAutoCdnFallback(value);
   if (key === 'extendedDiagnostics' && window.__legacyDirect && parent.__legacyTLS) parent.__legacyTLS.setDiagnostics(value);

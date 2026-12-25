@@ -1,7 +1,7 @@
 (function (root) {
     'use strict';
     var KEY = 'tt-problem-cdns-v1', LIMIT = 50;
-    var reasons = ['dns', 'tcp', 'tls', 'timeout', 'truncated', 'tls-wait', 'response-wait'];
+    var reasons = ['dns', 'tcp', 'tls', 'quic', 'timeout', 'truncated', 'tls-wait', 'response-wait'];
     function validHost(host) {
         return typeof host === 'string' && host.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+googlevideo\.com$/.test(host);
     }

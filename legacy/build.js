@@ -34,6 +34,7 @@ async function build() {
         'logger.js': 'web/logger.js', 'cdn-journal.js': 'web/cdn-journal.js', 'frame.js': 'web/frame.js', 'player.css': 'widget/player.css',
         'tls-transport.js': 'web/tls-transport.js', 'tls-client.nmf': 'native/assets/tls-client.nmf', 'tls-client.nexe': 'native/assets/tls-client.nexe',
         'LICENSE-MbedTLS.txt': 'native/assets/LICENSE-MbedTLS.txt', 'NOTICE-NaCl.txt': 'native/assets/NOTICE-NaCl.txt',
+        'LICENSE-picoquic.txt': 'native/assets/LICENSE-picoquic.txt', 'LICENSE-picotls.txt': 'native/assets/LICENSE-picotls.txt',
         'LICENSE-CA.txt': 'native/assets/LICENSE-CA.txt',
         'LICENSE-zlib.txt': 'native/assets/LICENSE-zlib.txt',
         'ca-roots.pem': 'native/assets/ca-roots.pem',

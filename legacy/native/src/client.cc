@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 #include <nacl/nacl_random.h>
 #include "ppapi/c/pp_errors.h"
@@ -27,6 +28,7 @@
 #include "zlib.h"
 #include "ca_roots.h"
 #include "local_proxy.h"
+#include "quic_transport.h"
 
 extern "C" mbedtls_ms_time_t mbedtls_ms_time(void) {
     return static_cast<mbedtls_ms_time_t>(pp::Module::Get()->core()->GetTimeTicks() * 1000);
@@ -68,17 +70,130 @@ static bool Number(const std::string& s, unsigned base, uint64_t* n) {
     }
     return true;
 }
+static bool ValidQuicMode(const std::string& s) {
+    return s == "prefer" || s == "fallback" || s == "off";
+}
+static bool ParseValidatedHeaders(const std::string& headers, size_t max_bytes,
+                                  std::vector<std::pair<std::string, std::string> >* out) {
+    out->clear();
+    size_t safe_len = 0;
+    size_t at = 0;
+    while (at < headers.size()) {
+        const size_t end = headers.find("\r\n", at);
+        const size_t colon = headers.find(':', at);
+        if (end == std::string::npos || colon == std::string::npos || colon >= end) return false;
+        const std::string name = headers.substr(at, colon - at);
+        const std::string value = headers.substr(colon + 1, end - colon - 1);
+        if (name.empty() ||
+            name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-.^_`|~") != std::string::npos ||
+            value.find_first_of("\r\n") != std::string::npos) {
+            return false;
+        }
+        const std::string lower = Lower(name);
+        if (lower != "host" && lower != "connection" && lower != "content-length" &&
+            lower != "transfer-encoding" && lower != "accept-encoding" && lower != "expect") {
+            safe_len += name.size() + 1 + value.size() + 2;
+            if (safe_len > max_bytes) return false;
+            out->push_back(std::make_pair(name, value));
+        }
+        at = end + 2;
+    }
+    return true;
+}
+static bool BuildQuicParamsFromMessage(const pp::VarDictionary& m, QuicRequestParams* out) {
+    QuicRequestParams p;
+    p.id = m.Get("id").AsInt();
+    p.is_proxy = false;
+    p.sink = NULL;
+    p.host = m.Get("host").is_string() ? m.Get("host").AsString() : "";
+    p.port = m.Get("port").is_int() ? m.Get("port").AsInt() : 0;
+    p.method = m.Get("method").is_string() ? m.Get("method").AsString() : "";
+    p.mode = m.Get("mode").is_string() ? m.Get("mode").AsString() : "";
+    p.path = m.Get("path").is_string() ? m.Get("path").AsString() : "";
+    const std::string raw_headers = m.Get("headers").is_string() ? m.Get("headers").AsString() : "";
+    p.fresh = m.Get("freshConnection").is_bool() && m.Get("freshConnection").AsBool();
+    p.diagnostics = m.Get("diagnostics").is_bool() && m.Get("diagnostics").AsBool();
+    p.rid = m.Get("rid").is_int() ? m.Get("rid").AsInt() : 0;
+    p.itag = m.Get("itag").is_int() ? m.Get("itag").AsInt() : 0;
+    p.track = m.Get("kind").is_string() ? m.Get("kind").AsString() : "unknown";
+    p.endpoint = m.Get("endpoint").is_string() ? m.Get("endpoint").AsString() : "other";
+    p.max_bytes = 64 * 1024 * 1024;
+    p.timeout_ms = 120000;
+
+    if (p.host.empty() ||
+        p.host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != std::string::npos ||
+        p.port < 1 || p.port > 65535 ||
+        p.path.empty() || p.path[0] != '/' || p.path.size() > 65536 ||
+        p.path.find_first_of("\r\n ") != std::string::npos ||
+        p.method.empty() || p.method.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ") != std::string::npos ||
+        (p.mode != "auto" && p.mode != "1.2" && p.mode != "1.3")) {
+        return false;
+    }
+    if (!ParseValidatedHeaders(raw_headers, 65536, &p.headers)) return false;
+
+    pp::Var body = m.Get("body");
+    const uint32_t length = body.is_array_buffer() ? pp::VarArrayBuffer(body).ByteLength() : 0;
+    if (length > 8 * 1024 * 1024) return false;
+    if (length > 0) {
+        pp::VarArrayBuffer buffer(body);
+        p.body.assign(static_cast<const char*>(buffer.Map()), length);
+        buffer.Unmap();
+    }
+    *out = std::move(p);
+    return true;
+}
+static bool BuildQuicParamsFromProxy(const ProxyRequestSpec& spec, RequestSink* sink, QuicRequestParams* out) {
+    QuicRequestParams p;
+    p.id = spec.id;
+    p.is_proxy = true;
+    p.sink = sink;
+    p.host = spec.host;
+    p.port = spec.port;
+    p.method = spec.method;
+    p.mode = spec.mode;
+    p.path = spec.path;
+    p.fresh = spec.fresh;
+    p.max_bytes = spec.max_bytes;
+    p.timeout_ms = spec.timeout_ms;
+    p.diagnostics = false;
+    p.rid = 0;
+    p.itag = 0;
+    p.track = "proxy";
+    p.endpoint = "proxy";
+
+    if (p.host.empty() ||
+        p.host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != std::string::npos ||
+        p.port < 1 || p.port > 65535 ||
+        p.path.empty() || p.path[0] != '/' || p.path.size() > 65536 ||
+        p.path.find_first_of("\r\n ") != std::string::npos ||
+        (p.method != "GET" && p.method != "HEAD") ||
+        (p.mode != "auto" && p.mode != "1.2" && p.mode != "1.3")) {
+        return false;
+    }
+    if (!ParseValidatedHeaders(spec.headers, 8192, &p.headers)) return false;
+    *out = std::move(p);
+    return true;
+}
+
 class Transport;
 class Request {
 public:
     Request(Transport* owner, const pp::VarDictionary& message);
     Request(Transport* owner, const ProxyRequestSpec& spec, RequestSink* sink);
+    Request(Transport* owner, const QuicRequestParams& params);
     ~Request();
     void Begin();
     void Finish(const std::string& error);
     void Prepare(const pp::VarDictionary& message);
     void Prepare(const ProxyRequestSpec& spec, RequestSink* sink);
-    void ClearSink() { sink_ = NULL; }
+    void Prepare(const QuicRequestParams& params);
+    void EnableQuicFallback(QuicRequestParams&& params) {
+        fallback_to_quic_ = true;
+        fallback_params_.reset(new QuicRequestParams(std::move(params)));
+    }
+    bool reused() const { return reused_; }
+    void ClearSink() { sink_ = NULL; if (fallback_params_) fallback_params_->sink = NULL; }
+    bool done() const { return done_; }
     bool is_proxy() const { return is_proxy_; }
     bool reusable() const { return reusable_; }
     std::string key() const { return Lower(host_) + ":" + Decimal(port_) + "|" + mode_; }
@@ -86,6 +201,7 @@ public:
         pp::VarDictionary m; m.Set("id", id_); m.Set("operation", static_cast<int>(operation_));
         m.Set("rid", trace_id_); m.Set("kind", track_); m.Set("endpoint", endpoint_); m.Set("itag", itag_); m.Set("host", host_);
         m.Set("method", method_); m.Set("mode", mode_); m.Set("connectionReused", reused_);
+        m.Set("protocol", "TCP/TLS");
         m.Set("received", static_cast<double>(received_)); m.Set("remaining", static_cast<double>(remaining_));
         m.Set("input", static_cast<int>(response_.size())); m.Set("output", static_cast<int>(output_.size()));
         m.Set("headers", headers_done_); m.Set("chunked", chunked_); m.Set("readPending", read_pending_); m.Set("writePending", write_pending_);
@@ -116,6 +232,8 @@ private:
     z_stream inflater_;
     bool gzip_, gzip_done_, retryable_;
     bool reusable_, reused_, media_, diagnostics_;
+    bool fallback_to_quic_;
+    std::unique_ptr<QuicRequestParams> fallback_params_;
     double started_, handshake_started_;
     enum Phase { DnsPhase, TcpPhase, TlsPhase, SendPhase, HeadersPhase, BodyPhase };
     Phase phase_;
@@ -125,10 +243,13 @@ private:
     int trace_id_, itag_;
     std::string track_, endpoint_;
     void SetPhase(Phase phase) {
-        if (!diagnostics_ || phase_ == phase) return;
-        const double now = pp::Module::Get()->core()->GetTimeTicks();
-        phase_ms_[phase_] += (now - phase_started_) * 1000;
-        phase_ = phase; phase_started_ = now;
+        if (phase_ == phase) return;
+        if (diagnostics_) {
+            const double now = pp::Module::Get()->core()->GetTimeTicks();
+            phase_ms_[phase_] += (now - phase_started_) * 1000;
+            phase_started_ = now;
+        }
+        phase_ = phase;
     }
     int id_, port_;
     Operation operation_;
@@ -149,6 +270,8 @@ private:
     void ScheduleWrite();
     void Read(int32_t code);
     void Timeout(int32_t);
+    void TcpHandshakeWatchdog(int32_t);
+    bool TryFallbackToQuic(const std::string& reason);
     void Continue(int32_t) { Drive(); }
     void Drive();
     void FailCode(const char* label, int code);
@@ -161,16 +284,24 @@ private:
     static int Send(void* context, const unsigned char* bytes, size_t length);
     static int Receive(void* context, unsigned char* bytes, size_t length);
 };
-class Transport : public pp::Instance, public ProxyHost {
+
+class Transport : public pp::Instance, public ProxyHost, public QuicHost {
 public:
     explicit Transport(PP_Instance instance)
-        : pp::Instance(instance), callbacks_(this), proxy_(this), proxy_mode_("auto"), next_proxy_id_(1) {
+        : pp::Instance(instance),
+          callbacks_(this),
+          proxy_(this),
+          quic_(this),
+          proxy_mode_("auto"),
+          quic_mode_("fallback"),
+          next_proxy_id_(1) {
         mbedtls_x509_crt_init(&roots_);
         for (auto& config : configs_) mbedtls_ssl_config_init(&config);
     }
     ~Transport() override {
         callbacks_.CancelAll();
         proxy_.Stop();
+        quic_.Shutdown();
         proxy_requests_.clear();
         proxy_idle_.clear();
         requests_.clear();
@@ -191,7 +322,16 @@ public:
             mbedtls_ssl_conf_rng(&configs_[i], RandomBytes, NULL);
             mbedtls_ssl_conf_tls13_enable_signal_new_session_tickets(&configs_[i], MBEDTLS_SSL_TLS1_3_SIGNAL_NEW_SESSION_TICKETS_ENABLED);
         }
-        pp::VarDictionary m; m.Set("type", "ready"); m.Set("ok", code == 0); m.Set("code", code); PostMessage(m);
+        if (code == 0) {
+            // Initialize QUIC/HTTP3 best-effort; TCP+TLS remains functional if UDP is unavailable.
+            quic_.Init();
+        }
+        pp::VarDictionary m;
+        m.Set("type", "ready");
+        m.Set("ok", code == 0);
+        m.Set("code", code);
+        m.Set("quic", quic_.ready());
+        PostMessage(m);
         if (code == 0) proxy_.Start();
         return code == 0;
     }
@@ -200,6 +340,18 @@ public:
         pp::VarDictionary m(value);
         if (!m.Get("type").is_string()) return;
         const std::string type = m.Get("type").AsString();
+        if (type == "quic-mode") {
+            if (m.Get("quicMode").is_string()) {
+                const std::string next = m.Get("quicMode").AsString();
+                if (ValidQuicMode(next) && next != quic_mode_) {
+                    quic_mode_ = next;
+                    quic_cooldown_.clear();
+                    quic_preferred_.clear();
+                    if (quic_mode_ == "off") quic_.ClearIdleConnections();
+                }
+            }
+            return;
+        }
         if (type == "proxy-mode") {
             if (m.Get("mode").is_string()) {
                 const std::string next = m.Get("mode").AsString();
@@ -228,12 +380,16 @@ public:
             return;
         }
         if (type == "diagnostic-setting") {
-            if (m.Get("enabled").is_bool() && !m.Get("enabled").AsBool()) for (auto& entry : requests_) entry.second->DisableDiagnostics();
+            if (m.Get("enabled").is_bool() && !m.Get("enabled").AsBool()) {
+                for (auto& entry : requests_) entry.second->DisableDiagnostics();
+                quic_.DisableAllDiagnostics();
+            }
             return;
         }
         if (type == "inspect") {
             pp::VarArray active; uint32_t i = 0;
             for (const auto& entry : requests_) active.Set(i++, entry.second->Diagnostics());
+            quic_.CollectDiagnostics(&active, &i);
             pp::VarDictionary d; d.Set("type", "diagnostics"); d.Set("requests", active); PostMessage(d); return;
         }
         if (!m.Get("id").is_int()) return;
@@ -241,13 +397,34 @@ public:
         if (type == "abort") {
             auto it = requests_.find(id);
             if (it != requests_.end()) it->second->Finish("abort");
-        } else if (type == "request" && !requests_.count(id)) {
-            if (requests_.size() >= 8) { pp::VarDictionary e; e.Set("type", "error"); e.Set("id", id); e.Set("error", "Connection limit"); PostMessage(e); return; }
+            quic_.AbortRequest(id, false);
+        } else if (type == "request" && !requests_.count(id) && !quic_.HasRequest(id, false)) {
+            if (ActiveTcpCount(requests_) + quic_.ActiveCount(false) >= 8) {
+                pp::VarDictionary e; e.Set("type", "error"); e.Set("id", id); e.Set("error", "Connection limit"); PostMessage(e); return;
+            }
             const std::string host = m.Get("host").is_string() ? m.Get("host").AsString() : "";
             const int port = m.Get("port").is_int() ? m.Get("port").AsInt() : 0;
             const std::string mode = m.Get("mode").is_string() ? m.Get("mode").AsString() : "";
             const std::string method = m.Get("method").is_string() ? m.Get("method").AsString() : "";
-            const std::string key = Lower(host) + ":" + Decimal(port) + "|" + mode;
+            const std::string req_quic_mode =
+                (m.Get("quicMode").is_string() && ValidQuicMode(m.Get("quicMode").AsString()))
+                    ? m.Get("quicMode").AsString()
+                    : quic_mode_;
+            const std::string host_key = Lower(host) + ":" + Decimal(port);
+
+            if (ShouldStartOnQuic(host_key, mode, req_quic_mode)) {
+                QuicRequestParams qp;
+                if (!BuildQuicParamsFromMessage(m, &qp)) {
+                    pp::VarDictionary e; e.Set("type", "error"); e.Set("id", id);
+                    e.Set("error", "Invalid HTTP request"); e.Set("retryable", false);
+                    PostMessage(e);
+                    return;
+                }
+                qp.allow_tcp_fallback = true;
+                if (quic_.StartRequest(qp)) return;
+            }
+
+            const std::string key = host_key + "|" + mode;
             const double now = pp::Module::Get()->core()->GetTimeTicks();
             for (auto it = idle_.begin(); it != idle_.end();) {
                 if (now - it->at > 20) it = idle_.erase(it); else ++it;
@@ -262,10 +439,16 @@ public:
                 }
             }
             if (!requests_[id]) requests_[id].reset(new Request(this, m));
+            if (!requests_[id]->reused() && req_quic_mode == "fallback" && CanFallbackToQuic(host, port, mode)) {
+                QuicRequestParams qp;
+                if (BuildQuicParamsFromMessage(m, &qp)) {
+                    requests_[id]->EnableQuicFallback(std::move(qp));
+                }
+            }
             requests_[id]->Begin();
         }
     }
-    mbedtls_x509_crt* roots() { return &roots_; }
+    mbedtls_x509_crt* roots() override { return &roots_; }
     mbedtls_ssl_config* config(const std::string& mode) { return &configs_[mode == "1.2" ? 1 : mode == "1.3" ? 2 : 0]; }
     pp::NetAddress Address(const std::string& key) {
         auto it = dns_.find(key);
@@ -306,13 +489,108 @@ public:
     }
     void Retire(int id) { pp::Module::Get()->core()->CallOnMainThread(0, callbacks_.NewCallback(&Transport::Remove, id)); }
     void RetireProxy(int id) { pp::Module::Get()->core()->CallOnMainThread(0, callbacks_.NewCallback(&Transport::RemoveProxy, id)); }
+
+    bool IsQuicInCooldown(const std::string& host_key) {
+        auto it = quic_cooldown_.find(host_key);
+        if (it == quic_cooldown_.end()) return false;
+        if (pp::Module::Get()->core()->GetTimeTicks() - it->second > 120.0) {
+            quic_cooldown_.erase(it);
+            return false;
+        }
+        return true;
+    }
+    bool IsQuicPreferred(const std::string& host_key) {
+        auto it = quic_preferred_.find(host_key);
+        if (it == quic_preferred_.end()) return false;
+        if (pp::Module::Get()->core()->GetTimeTicks() - it->second > 300.0) {
+            quic_preferred_.erase(it);
+            return false;
+        }
+        return true;
+    }
+    bool ShouldStartOnQuic(const std::string& host_key, const std::string& mode, const std::string& qmode) {
+        if (!quic_.available() || mode == "1.2" || qmode == "off") return false;
+        if (IsQuicInCooldown(host_key)) return false;
+        if (qmode == "prefer") return true;
+        if (qmode == "fallback") return IsQuicPreferred(host_key);
+        return false;
+    }
+    bool CanFallbackToQuic(const std::string& host, int port, const std::string& mode) {
+        if (!quic_.available() || mode == "1.2" || quic_mode_ == "off") return false;
+        return !IsQuicInCooldown(Lower(host) + ":" + Decimal(port));
+    }
+    bool OnTcpFallbackToQuic(const QuicRequestParams& params, const std::string&) {
+        if (!quic_.available()) return false;
+        QuicRequestParams qp = params;
+        qp.allow_tcp_fallback = false;
+        return quic_.StartRequest(qp);
+    }
+
+    // QuicHost overrides
     pp::Instance* instance() override { return this; }
+    pp::NetAddress LookupDns(const std::string& key) override { return Address(key); }
+    void RememberDns(const std::string& key, const pp::NetAddress& address) override { RememberAddress(key, address); }
+    void ForgetDns(const std::string& key) override { ForgetAddress(key); }
+    void PostMessageToJs(const pp::VarDictionary& msg) override { PostMessage(msg); }
+    void OnQuicHostFailed(const std::string& host_key, const std::string&) override {
+        quic_preferred_.erase(host_key);
+        if (quic_cooldown_.size() >= 64 && quic_cooldown_.find(host_key) == quic_cooldown_.end()) {
+            auto oldest = quic_cooldown_.begin();
+            for (auto it = quic_cooldown_.begin(); it != quic_cooldown_.end(); ++it) {
+                if (it->second < oldest->second) oldest = it;
+            }
+            quic_cooldown_.erase(oldest);
+        }
+        quic_cooldown_[host_key] = pp::Module::Get()->core()->GetTimeTicks();
+    }
+    void OnQuicHostSucceeded(const std::string& host_key) override {
+        quic_cooldown_.erase(host_key);
+        if (quic_mode_ == "fallback") {
+            if (quic_preferred_.size() >= 64 && quic_preferred_.find(host_key) == quic_preferred_.end()) {
+                auto oldest = quic_preferred_.begin();
+                for (auto it = quic_preferred_.begin(); it != quic_preferred_.end(); ++it) {
+                    if (it->second < oldest->second) oldest = it;
+                }
+                quic_preferred_.erase(oldest);
+            }
+            quic_preferred_[host_key] = pp::Module::Get()->core()->GetTimeTicks();
+        }
+    }
+    void OnQuicFallbackToTcp(const QuicRequestParams& params, const std::string& reason) override {
+        pp::VarDictionary m;
+        m.Set("type", "quic-fallback");
+        m.Set("id", params.id);
+        m.Set("proxy", params.is_proxy);
+        m.Set("reason", reason);
+        PostMessage(m);
+        if (params.is_proxy) {
+            if (!params.sink) return;
+            proxy_requests_[params.id].reset(new Request(this, params));
+            proxy_requests_[params.id]->Begin();
+            return;
+        }
+        requests_[params.id].reset(new Request(this, params));
+        requests_[params.id]->Begin();
+    }
+    void OnQuicRequestFinished(int, bool) override {}
+
+    // ProxyHost overrides
     std::string proxy_mode() const override { return proxy_mode_; }
     int StartProxyRequest(const ProxyRequestSpec& input_spec, RequestSink* sink) override {
-        if (proxy_requests_.size() >= 8) return 0;
+        if (ActiveTcpCount(proxy_requests_) + quic_.ActiveCount(true) >= 8) return 0;
         ProxyRequestSpec spec = input_spec;
         spec.id = next_proxy_id_++;
-        const std::string key = Lower(spec.host) + ":" + Decimal(spec.port) + "|" + spec.mode;
+        const std::string host_key = Lower(spec.host) + ":" + Decimal(spec.port);
+
+        if (ShouldStartOnQuic(host_key, spec.mode, quic_mode_)) {
+            QuicRequestParams qp;
+            if (BuildQuicParamsFromProxy(spec, sink, &qp)) {
+                qp.allow_tcp_fallback = true;
+                if (quic_.StartRequest(qp)) return spec.id;
+            }
+        }
+
+        const std::string key = host_key + "|" + spec.mode;
         const double now = pp::Module::Get()->core()->GetTimeTicks();
         for (auto it = proxy_idle_.begin(); it != proxy_idle_.end();) {
             if (now - it->at > 20) it = proxy_idle_.erase(it); else ++it;
@@ -327,6 +605,12 @@ public:
             }
         }
         if (!proxy_requests_[spec.id]) proxy_requests_[spec.id].reset(new Request(this, spec, sink));
+        if (!proxy_requests_[spec.id]->reused() && quic_mode_ == "fallback" && CanFallbackToQuic(spec.host, spec.port, spec.mode)) {
+            QuicRequestParams qp;
+            if (BuildQuicParamsFromProxy(spec, sink, &qp)) {
+                proxy_requests_[spec.id]->EnableQuicFallback(std::move(qp));
+            }
+        }
         proxy_requests_[spec.id]->Begin();
         return spec.id;
     }
@@ -336,11 +620,14 @@ public:
             it->second->ClearSink();
             it->second->Finish("abort");
         }
+        quic_.AbortRequest(id, true);
     }
 private:
     pp::CompletionCallbackFactory<Transport> callbacks_;
     LocalProxy proxy_;
+    QuicEngine quic_;
     std::string proxy_mode_;
+    std::string quic_mode_;
     int next_proxy_id_;
     mbedtls_x509_crt roots_;
     mbedtls_ssl_config configs_[3];
@@ -349,10 +636,17 @@ private:
     struct Idle { std::unique_ptr<Request> request; double at; };
     std::map<std::string, AddressEntry> dns_;
     std::map<std::string, std::unique_ptr<Session>> sessions_;
+    std::map<std::string, double> quic_cooldown_;
+    std::map<std::string, double> quic_preferred_;
     std::vector<Idle> idle_;
     std::vector<Idle> proxy_idle_;
     std::map<int, std::unique_ptr<Request>> requests_;
     std::map<int, std::unique_ptr<Request>> proxy_requests_;
+    static size_t ActiveTcpCount(const std::map<int, std::unique_ptr<Request>>& map) {
+        size_t count = 0;
+        for (const auto& entry : map) if (!entry.second->done()) ++count;
+        return count;
+    }
     void Remove(int32_t, int id) {
         auto it = requests_.find(id); if (it == requests_.end()) return;
         if (it->second->reusable()) {
@@ -371,9 +665,11 @@ private:
         proxy_requests_.erase(it);
     }
 };
+
 Request::Request(Transport* owner, const pp::VarDictionary& m)
     : owner_(owner), sink_(NULL), is_proxy_(false), max_bytes_(64 * 1024 * 1024), timeout_ms_(120000),
-      callbacks_(this), gzip_(false), gzip_done_(false), retryable_(false), id_(m.Get("id").AsInt()), port_(m.Get("port").AsInt()), operation_(Handshake),
+      callbacks_(this), gzip_(false), gzip_done_(false), retryable_(false), fallback_to_quic_(false),
+      id_(m.Get("id").AsInt()), port_(m.Get("port").AsInt()), operation_(Handshake),
       done_(false), write_pending_(false), read_pending_(false), flush_scheduled_(false), read_ready_(false),
       headers_done_(false), chunked_(false), has_length_(false), chunk_end_(false), read_result_(0),
       read_call_(0), read_size_(0), request_offset_(0), wire_offset_(0), incoming_offset_(0), remaining_(0), chunk_remaining_(0), received_(0), chunk_state_(0),
@@ -383,7 +679,8 @@ Request::Request(Transport* owner, const pp::VarDictionary& m)
 }
 Request::Request(Transport* owner, const ProxyRequestSpec& spec, RequestSink* sink)
     : owner_(owner), sink_(sink), is_proxy_(true), max_bytes_(spec.max_bytes), timeout_ms_(spec.timeout_ms),
-      callbacks_(this), gzip_(false), gzip_done_(false), retryable_(false), id_(spec.id), port_(spec.port), operation_(Handshake),
+      callbacks_(this), gzip_(false), gzip_done_(false), retryable_(false), fallback_to_quic_(false),
+      id_(spec.id), port_(spec.port), operation_(Handshake),
       done_(false), write_pending_(false), read_pending_(false), flush_scheduled_(false), read_ready_(false),
       headers_done_(false), chunked_(false), has_length_(false), chunk_end_(false), read_result_(0),
       read_call_(0), read_size_(0), request_offset_(0), wire_offset_(0), incoming_offset_(0), remaining_(0), chunk_remaining_(0), received_(0), chunk_state_(0),
@@ -391,10 +688,57 @@ Request::Request(Transport* owner, const ProxyRequestSpec& spec, RequestSink* si
     mbedtls_ssl_init(&ssl_); reusable_ = false; reused_ = false;
     Prepare(spec, sink);
 }
+Request::Request(Transport* owner, const QuicRequestParams& params)
+    : owner_(owner), sink_(params.sink), is_proxy_(params.is_proxy), max_bytes_(params.max_bytes), timeout_ms_(params.timeout_ms),
+      callbacks_(this), gzip_(false), gzip_done_(false), retryable_(false), fallback_to_quic_(false),
+      id_(params.id), port_(params.port), operation_(Handshake),
+      done_(false), write_pending_(false), read_pending_(false), flush_scheduled_(false), read_ready_(false),
+      headers_done_(false), chunked_(false), has_length_(false), chunk_end_(false), read_result_(0),
+      read_call_(0), read_size_(0), request_offset_(0), wire_offset_(0), incoming_offset_(0), remaining_(0), chunk_remaining_(0), received_(0), chunk_state_(0),
+      host_(params.host), method_(params.method), mode_(params.mode) {
+    mbedtls_ssl_init(&ssl_); reusable_ = false; reused_ = false;
+    Prepare(params);
+}
+void Request::Prepare(const QuicRequestParams& params) {
+    if (gzip_) inflateEnd(&inflater_);
+    sink_ = params.sink; is_proxy_ = params.is_proxy; max_bytes_ = params.max_bytes; timeout_ms_ = params.timeout_ms;
+    gzip_ = gzip_done_ = retryable_ = fallback_to_quic_ = false;
+    fallback_params_.reset();
+    reused_ = reusable_; reusable_ = false;
+    id_ = params.id; port_ = params.port;
+    diagnostics_ = params.diagnostics; trace_id_ = params.rid; itag_ = params.itag;
+    track_ = params.track; endpoint_ = params.endpoint;
+    host_ = params.host; method_ = params.method; mode_ = params.mode;
+    media_ = !is_proxy_ && (host_ == "googlevideo.com" || (host_.size() > 16 && host_.compare(host_.size() - 16, 16, ".googlevideo.com") == 0));
+    done_ = headers_done_ = chunked_ = has_length_ = chunk_end_ = false;
+    request_offset_ = remaining_ = chunk_remaining_ = received_ = chunk_state_ = 0;
+    operation_ = reused_ ? WriteRequest : Handshake;
+    response_.clear(); request_.clear(); output_.clear();
+    started_ = pp::Module::Get()->core()->GetTimeTicks();
+    phase_ = reused_ ? SendPhase : DnsPhase;
+    phase_started_ = last_read_at_ = started_;
+    memset(phase_ms_, 0, sizeof(phase_ms_));
+    wire_received_ = wire_sent_ = 0; read_completions_ = tickets_ = 0;
+    read_call_ = read_size_ = 0;
+    memset(&inflater_, 0, sizeof(inflater_));
+
+    std::string safe_headers;
+    for (size_t i = 0; i < params.headers.size(); ++i) {
+        safe_headers += params.headers[i].first + ":" + params.headers[i].second + "\r\n";
+    }
+    request_ = method_ + " " + params.path + " HTTP/1.1\r\nHost: " + host_ + (port_ == 443 ? "" : ":" + Decimal(port_)) +
+        "\r\nConnection: keep-alive\r\nAccept-Encoding: gzip\r\n" + safe_headers;
+    if (!params.body.empty() || method_ == "POST" || method_ == "PUT" || method_ == "PATCH") {
+        request_ += "Content-Length: " + Decimal(static_cast<int64_t>(params.body.size())) + "\r\n";
+    }
+    request_ += "\r\n";
+    if (!params.body.empty()) request_.append(params.body);
+}
 void Request::Prepare(const ProxyRequestSpec& spec, RequestSink* sink) {
     if (gzip_) inflateEnd(&inflater_);
     sink_ = sink; is_proxy_ = true; max_bytes_ = spec.max_bytes; timeout_ms_ = spec.timeout_ms;
-    gzip_ = gzip_done_ = retryable_ = false;
+    gzip_ = gzip_done_ = retryable_ = fallback_to_quic_ = false;
+    fallback_params_.reset();
     reused_ = reusable_; reusable_ = false;
     id_ = spec.id; port_ = spec.port;
     diagnostics_ = false; trace_id_ = 0; itag_ = 0; track_ = "proxy"; endpoint_ = "proxy";
@@ -436,7 +780,8 @@ void Request::Prepare(const ProxyRequestSpec& spec, RequestSink* sink) {
 void Request::Prepare(const pp::VarDictionary& m) {
     if (gzip_) inflateEnd(&inflater_);
     sink_ = NULL; is_proxy_ = false; max_bytes_ = 64 * 1024 * 1024; timeout_ms_ = 120000;
-    gzip_ = gzip_done_ = retryable_ = false;
+    gzip_ = gzip_done_ = retryable_ = fallback_to_quic_ = false;
+    fallback_params_.reset();
     reused_ = reusable_; reusable_ = false;
     id_ = m.Get("id").AsInt(); port_ = m.Get("port").AsInt();
     diagnostics_ = m.Get("diagnostics").is_bool() && m.Get("diagnostics").AsBool();
@@ -497,6 +842,38 @@ void Request::Begin() {
     auto callback = callbacks_.NewOptionalCallback(&Request::Resolved);
     CompleteIfSynchronous(resolver_.Resolve(host_.c_str(), port_, hint, callback), callback);
 }
+void Request::TcpHandshakeWatchdog(int32_t) {
+    if (done_ || !fallback_to_quic_ || operation_ != Handshake || phase_ == DnsPhase) return;
+    TryFallbackToQuic("tcp-handshake-timeout");
+}
+bool Request::TryFallbackToQuic(const std::string& reason) {
+    if (done_ || !fallback_to_quic_ || !fallback_params_ || operation_ != Handshake) return false;
+    if (is_proxy_ && !sink_) return false;
+    if (!owner_->CanFallbackToQuic(host_, port_, mode_)) return false;
+    QuicRequestParams params = std::move(*fallback_params_);
+    params.sink = sink_;
+    params.allow_tcp_fallback = false;
+    done_ = true;
+    reusable_ = false;
+    fallback_to_quic_ = false;
+    fallback_params_.reset();
+    sink_ = NULL;
+    callbacks_.CancelAll();
+    socket_.Close();
+    request_.clear();
+    if (is_proxy_) owner_->RetireProxy(id_);
+    else owner_->Retire(id_);
+    if (!owner_->OnTcpFallbackToQuic(params, reason)) {
+        if (params.is_proxy) {
+            if (params.sink) params.sink->OnFinish(reason, false);
+        } else {
+            pp::VarDictionary m; m.Set("type", "error"); m.Set("id", params.id);
+            m.Set("error", reason); m.Set("retryable", false);
+            owner_->PostMessage(m);
+        }
+    }
+    return true;
+}
 void Request::Resolved(int32_t code) {
     if (code != PP_OK) { FailCode("DNS", code); return; }
     if (!resolver_.GetNetAddressCount()) { Finish("DNS: no IPv4 address"); return; }
@@ -506,6 +883,9 @@ void Request::Resolved(int32_t code) {
 }
 void Request::Connect(const pp::NetAddress& address) {
     SetPhase(TcpPhase);
+    if (fallback_to_quic_) {
+        pp::Module::Get()->core()->CallOnMainThread(4000, callbacks_.NewCallback(&Request::TcpHandshakeWatchdog));
+    }
     socket_ = pp::TCPSocket(owner_);
     auto callback = callbacks_.NewOptionalCallback(&Request::Connected);
     CompleteIfSynchronous(socket_.Connect(address, callback), callback);
@@ -600,11 +980,31 @@ void Request::Timeout(int32_t) {
 }
 void Request::FailCode(const char* label, int code) {
     if (operation_ == Handshake) owner_->ForgetAddress(Lower(host_) + ":" + Decimal(port_));
+    const std::string err = std::string(label) + ": " + Decimal(code);
+    if (fallback_to_quic_ && operation_ == Handshake && strcmp(label, "DNS") != 0) {
+        if (TryFallbackToQuic(err)) return;
+    }
     // A reset during the TLS handshake cannot have sent an HTTP request yet.
     retryable_ = operation_ == Handshake && code == PP_ERROR_FAILED && strcmp(label, "TCP read") == 0;
-    Finish(std::string(label) + ": " + Decimal(code));
+    Finish(err);
 }
-void Request::FailTls(int code) { char text[256]; mbedtls_strerror(code, text, sizeof(text)); Finish(text); }
+void Request::FailTls(int code) {
+    char text[256];
+    mbedtls_strerror(code, text, sizeof(text));
+    const bool transport_handshake_err =
+        code == MBEDTLS_ERR_SSL_CONN_EOF ||
+        code == MBEDTLS_ERR_NET_RECV_FAILED ||
+        code == MBEDTLS_ERR_NET_SEND_FAILED ||
+        code == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY ||
+        code == MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE ||
+        code == MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE;
+    if (fallback_to_quic_ && operation_ == Handshake &&
+        transport_handshake_err &&
+        mbedtls_ssl_get_verify_result(&ssl_) == 0) {
+        if (TryFallbackToQuic(text)) return;
+    }
+    Finish(text);
+}
 void Request::Flush() {
     if (output_.empty()) return;
     pp::VarArrayBuffer buffer(static_cast<uint32_t>(output_.size()));
@@ -651,6 +1051,7 @@ void Request::Finish(const std::string& error) {
     reusable_ = final_error.empty() && reusable_ && !read_pending_ && !write_pending_ && !flush_scheduled_ &&
         wire_queue_.empty() && wire_offset_ == outgoing_.size() && response_.empty();
     done_ = true; callbacks_.CancelAll(); if (!reusable_) socket_.Close();
+    fallback_to_quic_ = false; fallback_params_.reset();
     request_.clear();
     if (is_proxy_) {
         RequestSink* s = sink_; sink_ = NULL;
@@ -771,6 +1172,7 @@ void Request::Drive() {
         if (operation_ == Handshake) {
             r = mbedtls_ssl_handshake(&ssl_);
             if (!r) {
+                fallback_to_quic_ = false; fallback_params_.reset();
                 SetPhase(SendPhase); ReportTls(false);
                 if (mbedtls_ssl_get_version_number(&ssl_) == MBEDTLS_SSL_VERSION_TLS1_2) owner_->SaveSession(key(), &ssl_);
                 operation_ = WriteRequest; continue;

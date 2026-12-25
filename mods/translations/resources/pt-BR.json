@@ -23,6 +23,7 @@
             "dns": "Erro de DNS",
             "tcp": "Erro de TCP",
             "tls": "Erro de TLS",
+            "quic": "Erro de QUIC",
             "timeout": "Tempo da solicitação esgotado",
             "truncated": "Resposta incompleta",
             "tls-wait": "Espera longa para concluir o TLS",
@@ -38,6 +39,9 @@
     "legacyNetwork": {
         "extendedDiagnostics": "Diagnóstico detalhado",
         "proxyAssets": "Miniaturas e scripts (NaCl)",
+        "quic": "QUIC / HTTP/3",
+        "quicDesc": "Prioritário usa QUIC v1 + HTTP/3 via UDP/443 com fallback automático para TCP/TLS. Reserva tenta QUIC apenas se TCP/TLS falhar ou travar. Forçar TLS 1.2 desativa o QUIC.",
+        "quicModes": { "prefer": "Prioritário (fallback TCP/TLS)", "fallback": "Reserva (ao falhar TCP/TLS)", "off": "Desativado (somente TCP/TLS)" },
         "proxyAssetsDesc": "Automático usa o proxy local 127.0.0.1 apenas quando o TLS 1.2 falha. Sempre envia todos os recursos pelo NaCl. Recarregue para aplicar aos scripts.",
         "proxyModes": { "auto": "Automático (ao falhar TLS 1.2)", "on": "Sempre (via NaCl TLS)", "off": "Desativado" },
         "proxyState": { "standby": "em espera", "off": "desativado", "unavailable": "indisponível" },

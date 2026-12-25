@@ -1,7 +1,9 @@
 (function (root) {
     'use strict';
     var CONFIG_KEY = 'ytaf-configuration';
+    var DEFAULT_QUIC_MODE = 'fallback';
     function validMode(value) { return value === '1.2' || value === '1.3' ? value : 'auto'; }
+    function validQuicMode(value) { return value === 'prefer' || value === 'fallback' || value === 'off' ? value : DEFAULT_QUIC_MODE; }
     function validProxyMode(value) {
         if (value === 'off' || value === false) return 'off';
         if (value === 'on') return 'on';
@@ -175,7 +177,7 @@
         return result;
     }
     function create(container, log, changed) {
-        var module, startTimer, crashed = false, ready = false, failed = false, sequence = 0, active = 0, requests = {}, queue = [], mode = 'auto';
+        var module, startTimer, crashed = false, ready = false, failed = false, sequence = 0, active = 0, requests = {}, queue = [], mode = 'auto', quicMode = DEFAULT_QUIC_MODE, quicAvailable = false;
         var mediaActive = 0, otherActive = 0, backgroundActive = 0, pumpTimer = null;
         var stats = { api: {}, video: {}, errors: 0, completed: 0, bytes: 0 }, extendedDiagnostics = false, collectProblemCDNs = false, autoCdnFallback = true;
         var last = { api: 'unknown', video: 'unknown' }, diagnostics = [], logDiagnosticReply = false, mediaKey = '', media = { video: 'unknown', audio: 'unknown' }, ciphers = { api: 'unknown', video: 'unknown', audio: 'unknown' }, lastNotice = '';
@@ -185,6 +187,7 @@
         try {
             var saved = JSON.parse(root.localStorage.getItem(CONFIG_KEY) || '{}');
             mode = validMode(saved.tlsMode);
+            quicMode = validQuicMode(saved.quicMode);
             extendedDiagnostics = saved.extendedDiagnostics === true;
             collectProblemCDNs = saved.collectProblemCDNs === true;
             autoCdnFallback = saved.autoCdnFallback !== false;
@@ -208,13 +211,19 @@
             var fromKey = snNode(fromHost);
             toHost = String(toHost || '').toLowerCase();
             if (!fromKey || !toHost || fromKey === snNode(toHost)) return;
+            var existing = getPin(fromHost);
+            if (existing && existing.toHost === toHost) {
+                existing.manual = existing.manual || !!manual;
+                existing.at = Date.now();
+                return;
+            }
             var keys = Object.keys(hostPins);
             if (!hostPins[fromKey] && keys.length >= 32) {
                 var oldest = keys[0];
                 for (var i = 1; i < keys.length; i++) if (hostPins[keys[i]].at < hostPins[oldest].at) oldest = keys[i];
                 delete hostPins[oldest];
             }
-            hostPins[fromKey] = { toHost: toHost, at: Date.now(), manual: !!manual };
+            hostPins[fromKey] = { toHost: toHost, at: Date.now(), manual: !!manual, fresh: true };
         }
         function unpinHost(fromHost) {
             if (fromHost) delete hostPins[snNode(fromHost)];
@@ -262,7 +271,7 @@
             trace(r, 'net.end', 'reason=cdn-fallback:' + reason + '; bytes=0; status=' + (r.status || 0));
             r.url = next.href; r.parsed = next; r.baseHost = toHost; r.group = category(next);
             r.hostFallbackTried = true; r.pinnedFrom = fromKey; r.redirects = 0; r.retries = 0;
-            r.status = 0; r.tlsReady = false; r.transport = ''; r.cipher = ''; r.mediaSuccess = false; r.forceFresh = true;
+            r.status = 0; r.tlsReady = false; r.transport = ''; r.cipher = ''; r.mediaSuccess = false;
             requeue(r);
             notify();
             return true;
@@ -371,12 +380,12 @@
         }
         function notify() {
             var promotedKey = Object.keys(promotedGroups).sort().join(',');
-            var key = [mode, last.api, last.video, media.audio, ciphers.api, ciphers.video, ciphers.audio, ready, failed, collectProblemCDNs, autoCdnFallback, currentCdnLabel(), currentMedia.switched, journal.summary().revision, !!(proxyMode !== 'off' && proxy.base), proxyMode, promotedKey, proxy.tls].join('|');
+            var key = [mode, quicMode, quicAvailable, last.api, last.video, media.audio, ciphers.api, ciphers.video, ciphers.audio, ready, failed, collectProblemCDNs, autoCdnFallback, currentCdnLabel(), currentMedia.switched, journal.summary().revision, !!(proxyMode !== 'off' && proxy.base), proxyMode, promotedKey, proxy.tls].join('|');
             if (changed && key !== lastNotice) { lastNotice = key; changed(summary()); }
         }
         function summary() {
             var cdnSummary = journal.summary();
-            return { mode: mode, api: last.api, video: last.video, system: 'unknown', active: active, queued: queue.length,
+            return { mode: mode, quicMode: quicMode, quicAvailable: quicAvailable, api: last.api, video: last.video, system: 'unknown', active: active, queued: queue.length,
                 cdnProblems: cdnSummary.count, cdnAddedAt: cdnSummary.addedAt, cdnPersistent: cdnSummary.persistent, cdnCollecting: collectProblemCDNs,
                 autoCdnFallback: autoCdnFallback, cdnVideo: cdnTag(cdn.video), cdnAudio: cdnTag(cdn.audio), cdnLabel: currentCdnLabel(),
                 cdnSwitched: !!currentMedia.switched, cdnHasBackup: !!(currentMedia.backupHost && currentMedia.backupHost !== currentMedia.host),
@@ -485,10 +494,14 @@
                 trace(r, 'net.start', 'waitMs=' + (Date.now() - r.queuedAt));
                 for (var key in h) if (Object.prototype.hasOwnProperty.call(h, key)) lines += key + ': ' + h[key] + '\r\n';
                 if (!h['user-agent']) lines += 'User-Agent: ' + root.navigator.userAgent + '\r\n';
+                // Consume the fresh connection once, even when audio and video switch together.
+                var pin = r.pinnedFrom && hostPins[r.pinnedFrom];
+                var freshPin = !!(pin && pin.fresh && pin.toHost === u.hostname.toLowerCase());
+                if (freshPin) pin.fresh = false;
                 var sent = postNative({ type: 'request', id: r.id, method: r.method, host: u.hostname,
                     diagnostics: extendedDiagnostics, rid: r.trace, kind: r.track, endpoint: extendedDiagnostics ? endpoint(u) : '', itag: r.itag,
                     port: +(u.port || 443), path: (u.pathname.charAt(0) === '/' ? u.pathname : '/' + u.pathname) + u.search,
-                    headers: lines, body: r.body, mode: r.mode, freshConnection: r.retries > 0 || !!r.forceFresh });
+                    headers: lines, body: r.body, mode: r.mode, quicMode: r.tcpOnly ? 'off' : quicMode, freshConnection: r.retries > 0 || freshPin });
                 if (!sent) {
                     moduleFailure(true, true);
                     return;
@@ -550,7 +563,7 @@
         function request(method, url, h, body, callback, guard) {
             var u = resolve(root, url);
             var originalUrl = url, originalHost = u.hostname.toLowerCase(), originalPathname = u.pathname;
-            var hostFallbackTried = false, pinnedFrom = '', forceFresh = false;
+            var hostFallbackTried = false, pinnedFrom = '';
             var group = category(u);
             var key = /(?:[?&])id=([^&]+)/.exec(u.search), ei = /(?:[?&])ei=([^&]+)/.exec(u.search), mime = /(?:[?&])mime=([^&]+)/.exec(u.search), itag = /(?:[?&])itag=(\d{1,5})(?:&|$)/.exec(u.search);
             var nextMediaKey = mediaKey;
@@ -588,7 +601,6 @@
                             u = pinnedParsed;
                             hostFallbackTried = true;
                             pinnedFrom = pinKey;
-                            forceFresh = true;
                             currentMedia.switched = true;
                             if (currentMedia.pinnedKeys.indexOf(pinKey) < 0) currentMedia.pinnedKeys.push(pinKey);
                         }
@@ -597,7 +609,7 @@
             }
             var r = { id: ++sequence, method: method, url: url, parsed: u, baseHost: u.hostname.toLowerCase(),
                 originalUrl: originalUrl, originalHost: originalHost, originalPathname: originalPathname,
-                hostFallbackTried: hostFallbackTried, pinnedFrom: pinnedFrom, forceFresh: forceFresh,
+                hostFallbackTried: hostFallbackTried, pinnedFrom: pinnedFrom, tcpOnly: false,
                 headers: h, body: body, callback: callback, mode: mode, redirects: 0, retries: 0, group: group, queuedAt: Date.now(),
                 background: (/^sponsor\.ajay\.app$/i.test(u.hostname) && u.pathname === '/api/branding') ||
                     (/(^|\.)youtube\.com$/i.test(u.hostname) && /^\/(api\/stats\/|ptracking(?:\?|$)|generate_204|youtubei\/v1\/log_event)/.test(u.pathname) &&
@@ -617,6 +629,7 @@
         function moduleFailure(terminal, deferCallbacks) {
             crashed = crashed || terminal;
             clearTimeout(startTimer);
+            quicAvailable = false;
             proxy.port = 0; proxy.secret = ''; proxy.base = '';
             if (failed) return;
             failed = true; ready = false; log.record('tls.module-error', 'NaCl transport unavailable');
@@ -635,6 +648,23 @@
             if (event.target && event.target !== module) return;
             var m = event.data;
             if (!m || typeof m !== 'object') return;
+            if (m.type === 'quic-ready') {
+                if (!ready || crashed) return;
+                quicAvailable = m.ok === true;
+                log.record('tls.quic-ready', quicAvailable ? 'UDP ready' : 'UDP bind failed');
+                notify();
+                return;
+            }
+            if (m.type === 'quic-fallback') {
+                var pending = !m.proxy && requests[m.id];
+                if (pending) {
+                    pending.tlsReady = false;
+                    pending.transport = ''; pending.cipher = '';
+                }
+                log.record('tls.quic-fallback', (m.proxy ? 'proxy' : 'xhr') + '; id=' + m.id +
+                    (pending ? '; rid=' + pending.trace : '') + '; reason=' + m.reason);
+                return;
+            }
             if (m.type === 'proxy-ready') {
                 if (proxyMode === 'off') {
                     proxy.port = 0; proxy.secret = ''; proxy.base = '';
@@ -665,7 +695,7 @@
                     logDiagnosticReply = false;
                     diagnostics.forEach(function (d) {
                         log.record('net.pending', 'rid=' + d.rid + '; id=' + d.id + '; kind=' + d.kind + '; host=' + d.host +
-                            '; endpoint=' + d.endpoint + '; itag=' + d.itag + '; phase=' + d.phase + '; phaseMs=' + Math.round(d.phaseMs) +
+                            '; endpoint=' + d.endpoint + '; itag=' + d.itag + '; protocol=' + (d.protocol || 'unknown') + '; phase=' + d.phase + '; phaseMs=' + Math.round(d.phaseMs) +
                             '; received=' + d.received + '; wireReceived=' + d.wireReceived + '; idleReadMs=' + Math.round(d.idleReadMs) +
                             '; readPending=' + !!d.readPending + '; tickets=' + d.tickets);
                     });
@@ -676,8 +706,9 @@
                 if (crashed) return;
                 if (!m.ok) { log.record('tls.module-init', 'code=' + m.code); moduleFailure(true); return; }
                 clearTimeout(startTimer);
-                failed = false; ready = true;
-                log.record('tls.ready', 'Mbed TLS 3.6.7; certificate and hostname verification required'); pump(); return;
+                failed = false; ready = true; quicAvailable = m.quic === true;
+                if (quicMode !== DEFAULT_QUIC_MODE) postNative({ type: 'quic-mode', quicMode: quicMode });
+                log.record('tls.ready', 'Mbed TLS 3.6.7' + (quicAvailable ? ' + QUIC/H3' : '') + '; certificate and hostname verification required'); pump(); return;
             }
             var r = requests[m.id];
             if (!r || !r.callback) {
@@ -736,10 +767,16 @@
                         (r.method === 'POST' && /^\/youtubei\/v1\/(?:browse|next|player|search|guide|get_setting|get_watch|config|account\/account_menu|account\/accounts_list|reel\/reel_item_watch)$/.test(r.parsed.pathname))
                     );
                     var transientDrop = !r.status && !r.received &&
-                        /^(?:TCP(?: connect| read| write)?: -?\d+|Truncated HTTP response)$/.test(m.error || '');
+                        /^(?:TCP(?: connect| read| write)?: -?\d+|QUIC\b.*|Truncated HTTP response)$/.test(m.error || '');
                     var canRetry = !!m.retryable || (readOnlyYoutube && transientDrop);
                     var maxRetries = readOnlyYoutube && (transientDrop || m.retryable) ? 3 : 1;
                     if (canRetry && r.retries < maxRetries) {
+                        // Only the existing read-only allowlist may replay a sent POST before headers.
+                        if (readOnlyYoutube && transientDrop && !r.tcpOnly &&
+                            (r.transport === 'QUIC/H3' || /^QUIC\b/.test(m.error))) {
+                            r.tcpOnly = true;
+                            log.record('tls.quic-fallback', 'xhr; id=' + r.id + '; rid=' + r.trace + '; reason=' + m.error);
+                        }
                         var retryDelay = r.retries === 0 ? 0 : (r.retries === 1 ? 250 : 750);
                         r.retries++;
                         trace(r, 'net.end', 'reason=retry; error=' + m.error); nativeTiming(m.diagnostic);
@@ -758,6 +795,7 @@
                         return;
                     }
                     var errorReason = /^DNS:/.test(m.error) ? 'dns' : /^TCP(?: read| write)?:/.test(m.error) ? 'tcp' :
+                        /^QUIC\b/.test(m.error) ? 'quic' :
                         /^(TLS|SSL|X509)/.test(m.error) ? 'tls' : m.error === 'Truncated HTTP response' ? 'truncated' : m.error === 'timeout' ? 'timeout' : '';
                     if (errorReason) cdnFailure(r, errorReason);
                     var fallbackableError = !r.status && !r.received && m.error &&
@@ -875,7 +913,7 @@
                                     var nextParsed = resolve(root, nextUrl);
                                     if (nextParsed && nextParsed.protocol === 'https:') {
                                         req.url = nextParsed.href; req.parsed = nextParsed; req.baseHost = nextParsed.hostname.toLowerCase();
-                                        req.hostFallbackTried = true; req.pinnedFrom = fromKey; req.forceFresh = true;
+                                        req.hostFallbackTried = true; req.pinnedFrom = fromKey;
                                         switchedInFlight++;
                                     }
                                 } catch (_) {}
@@ -932,6 +970,11 @@
                 if (proxy.port) postNative({ type: 'proxy-mode', mode: mode });
                 // Already-open connections retain their negotiated version until playback/reload creates new ones.
                 notify(); log.record('tls.mode', mode);
+            },
+            setQuicMode: function (value) {
+                quicMode = validQuicMode(value);
+                postNative({ type: 'quic-mode', quicMode: quicMode });
+                notify(); log.record('tls.quic-mode', quicMode);
             },
             system: function (group) { if (group === 'video' && (last.video !== 'unknown' || currentCdnLabel())) { last.video = 'unknown'; media = { video: 'unknown', audio: 'unknown' }; ciphers.video = ciphers.audio = 'unknown'; cdn = { video: { host: '', baseHost: '' }, audio: { host: '', baseHost: '' } }; currentMedia = { mediaKey: '', host: '', backupHost: '', switched: false, pinnedKeys: [] }; notify(); } },
             inspect: function (recordReply) { if (!extendedDiagnostics) return []; if (recordReply) logDiagnosticReply = true; postNative({ type: 'inspect' }); return diagnostics; },

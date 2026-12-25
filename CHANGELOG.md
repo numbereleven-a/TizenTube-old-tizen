@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.6.0
+
+### QUIC / HTTP/3 Transport
+
+- Added native QUIC v1 + HTTP/3 transport (BBR congestion control, multiplexed connection pooling, certificate verification, binary `POST` streaming, and local asset proxy support) inside the existing NaCl module.
+- Added a **QUIC / HTTP/3** mode selector in **TLS connection -> QUIC / HTTP/3** with three options:
+  - **Fallback (on TCP/TLS failure)** *(default)* — uses TCP+TLS first and automatically switches to QUIC/H3 when a TCP/TLS handshake fails or stalls.
+  - **Priority (fallback to TCP/TLS)** — uses QUIC/H3 first and falls back to TCP+TLS on handshake failure or timeout with per-host cooldown.
+  - **Off (TCP/TLS only)** — disables QUIC completely (also disabled automatically when **Force TLS 1.2** is selected).
+- Added `QUIC/H3` transport reporting in the player protocol overlay, **TLS connection** status summary, and diagnostic recorder.
+
 ## v2.5.7
 
 ### Network and CDN

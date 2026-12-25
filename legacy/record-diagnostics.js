@@ -40,7 +40,7 @@ function snapshot() {
 function sanitize(s) {
     const out = { app: s.app === true, epoch: Number(s.epoch) || 0, frame: Number(s.frame) || 0 };
     if (Array.isArray(s.cdns)) out.cdns = s.cdns.slice(0, 50).filter(r => r && validHost(r.host) &&
-        /^(dns|tcp|tls|timeout|truncated|tls-wait|response-wait)$/.test(r.reason) && /^(auto|1\.[23])$/.test(r.mode)).map(r => {
+        /^(dns|tcp|tls|quic|timeout|truncated|tls-wait|response-wait)$/.test(r.reason) && /^(auto|1\.[23])$/.test(r.mode)).map(r => {
         const row = { host: r.host, reason: r.reason, mode: r.mode };
         for (const k of ['firstAt', 'lastAt', 'count', 'handledAt']) if (Number.isFinite(r[k]) && r[k] >= 0) row[k] = r[k];
         return row;
@@ -81,6 +81,7 @@ function sanitize(s) {
         for (const k of ['headers', 'chunked', 'readPending', 'writePending', 'connectionReused']) result[k] = request[k] === true;
         if (/^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/.test(request.method)) result.method = request.method;
         if (/^(auto|1\.2|1\.3)$/.test(request.mode)) result.mode = request.mode;
+        if (request.protocol === 'TCP/TLS' || request.protocol === 'QUIC/H3') result.protocol = request.protocol;
         if (/^(api|audio|video|unknown)$/.test(request.kind)) result.kind = request.kind;
         if (/^(dns|tcp|tls|send|headers|body)$/.test(request.phase)) result.phase = request.phase;
         if (typeof request.endpoint === 'string' && /^[a-zA-Z_]{1,32}$/.test(request.endpoint)) result.endpoint = request.endpoint;
@@ -90,9 +91,10 @@ function sanitize(s) {
     for (const k of ['active', 'queued', 'completed', 'bytes', 'errors', 'cdnProblems']) {
         if (s.tls && Number.isFinite(s.tls[k])) out.tls[k] = s.tls[k];
     }
-    for (const k of ['mode', 'api', 'video', 'audio', 'system', 'apiCipher', 'videoCipher', 'audioCipher']) {
+    if (s.tls && typeof s.tls.quicAvailable === 'boolean') out.tls.quicAvailable = s.tls.quicAvailable;
+    for (const k of ['mode', 'quicMode', 'api', 'video', 'audio', 'proxyTls', 'system', 'apiCipher', 'videoCipher', 'audioCipher']) {
         const value = s.tls && s.tls[k];
-        if (typeof value === 'string' && /^(?:auto|1\.[23]|tls1[23]|unknown|TLS[ _A-Z0-9.\-]+)$/.test(value)) out.tls[k] = value;
+        if (typeof value === 'string' && /^(?:auto|prefer|fallback|off|1\.[23]|tls1[23]|unknown|QUIC\/H3|TLS[ _A-Z0-9.\-]+)$/.test(value)) out.tls[k] = value;
     }
     return out;
 }
@@ -123,11 +125,24 @@ function pages(host, port) {
     return new Promise((resolve, reject) => {
         const req = http.get({ hostname: host, port, path: '/pagelist.json', timeout: 2000 }, res => {
             let data = '';
+            res.on('error', reject);
+            res.on('close', () => { if (!res.complete) reject(new Error('discovery')); });
             res.on('data', chunk => { data += chunk; if (data.length > 1024 * 1024) req.destroy(); });
             res.on('end', () => { try { resolve(JSON.parse(data)); } catch { reject(new Error('discovery')); } });
         });
         req.on('timeout', () => req.destroy()); req.on('error', reject);
     });
+}
+
+async function* inspectorPages(host, preferredPort) {
+    for (const port of new Set([preferredPort, 7011, 7012, 7013].filter(Boolean))) {
+        let list;
+        try { list = await pages(host, port); } catch { continue; }
+        if (!Array.isArray(list)) continue;
+        for (const page of list) {
+            if (page && /^\d+$/.test(String(page.id))) yield `ws://${host}:${port}/devtools/page/${page.id}`;
+        }
+    }
 }
 
 // Keep only call-tree metadata, never script source, URL queries or page values.
@@ -164,22 +179,37 @@ function cleanProfile(profile) {
     return out;
 }
 
-async function record(host, dir) {
+function parseArguments(args) {
+    const [host, dir, flag, value] = args;
+    if (!host || !/^[a-zA-Z0-9.-]+$/.test(host) || !dir) return null;
+    if (args.length === 2) return { host, dir };
+    if (args.length !== 4 || flag !== '--port' || !/^\d+$/.test(value) || +value < 1 || +value > 65535) return null;
+    return { host, dir, port: +value };
+}
+
+async function record(host, dir, preferredPort) {
     const writer = new Writer(dir);
     let stopped = false, socket, stopProfiler, epoch = 0, cursor = 0, previous, lastNotice = '', lastJournal;
+    let verified = false, failure, lastConnectionFailure;
+    const startupTimer = setTimeout(() => {
+        if (verified) return;
+        failure = lastConnectionFailure === 'different-app' ? 'different-app' : 'startup-timeout'; stopped = true;
+        if (socket) socket.terminate();
+    }, 30000);
     const notice = state => {
         if (state !== lastNotice) { writer.write({ type: 'recorder', state }); console.log(new Date().toLocaleTimeString(), state); lastNotice = state; }
     };
     process.on('SIGINT', () => { stopped = true; });
     process.on('SIGTERM', () => { stopped = true; });
     console.log('Diagnostics folder:', dir, '\nKeep this window open. Ctrl+C stops recording.');
+    let candidates = inspectorPages(host, preferredPort);
     while (!stopped) {
+        let pageVerified = false, exhausted = false;
         try {
-            let endpoint;
-            for (const port of [7011, 7012]) {
-                try { const list = await pages(host, port); if (list[0] && /^\d+$/.test(String(list[0].id))) { endpoint = `ws://${host}:${port}/devtools/page/${list[0].id}`; break; } } catch { /* Retry discovery. */ }
-            }
-            if (!endpoint) throw new Error('unavailable');
+            const { value: endpoint, done } = await candidates.next();
+            if (stopped) break;
+            exhausted = done;
+            if (exhausted) throw new Error('unavailable');
             socket = new WebSocket(endpoint, { handshakeTimeout: 3000 });
             socket.on('error', () => {}); // The connection/request promises report failures.
             await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
@@ -210,7 +240,7 @@ async function record(host, dir) {
             previous = undefined;
             while (!stopped && socket.readyState === WebSocket.OPEN) {
                 // Explicit one-shot request, observed on the PC only. No extra TV polling.
-                if (!profilingUntil && fs.existsSync(requestFile)) {
+                if (pageVerified && !profilingUntil && fs.existsSync(requestFile)) {
                     fs.unlinkSync(requestFile);
                     try {
                         await call('Profiler.enable');
@@ -255,7 +285,13 @@ async function record(host, dir) {
                     } finally { profilingUntil = 0; }
                 }
                 const started = performance.now(), s = await evaluate();
+                if (stopped) break;
                 if (!s.app) throw new Error('different-app');
+                pageVerified = true;
+                if (!verified) {
+                    verified = true; clearTimeout(startupTimer);
+                    console.log('TV data received. Recording verified.');
+                }
                 notice('recording');
                 const last = s.logs.length ? s.logs[s.logs.length - 1].n : 0;
                 if (epoch !== s.epoch || last < cursor) { epoch = s.epoch; cursor = 0; writer.write({ type: 'app-session' }); previous = undefined; lastJournal = undefined; }
@@ -277,7 +313,8 @@ async function record(host, dir) {
             }
             if (!stopped) notice('disconnected; waiting for TV debug session (no automatic app restart)');
         } catch (error) {
-            if (error.code && /^(ENOSPC|EACCES|EPERM|EROFS|EIO)$/.test(error.code)) throw error;
+            if (error.code && /^(ENOSPC|EACCES|EPERM|EROFS|EIO)$/.test(error.code)) { clearTimeout(startupTimer); throw error; }
+            if (!exhausted) lastConnectionFailure = error.message;
             if (!stopped) {
                 notice('disconnected; waiting for TV debug session (no automatic app restart)');
                 const reason = /^(unavailable|disconnected|evaluation|protocol|timeout|different-app)$/.test(error.message) ? error.message : 'connection';
@@ -290,14 +327,23 @@ async function record(host, dir) {
             stopProfiler = undefined;
             if (socket) socket.terminate();
         }
-        if (!stopped) await new Promise(r => setTimeout(r, 3000));
+        if (!stopped && (exhausted || pageVerified)) {
+            candidates = inspectorPages(host, preferredPort);
+            await new Promise(r => setTimeout(r, 3000));
+        }
     }
-    notice('stopped');
+    clearTimeout(startupTimer);
+    notice(failure || 'stopped');
+    if (failure) console.error(failure === 'different-app'
+        ? 'This Web Inspector page is not TizenTube. Close the other app and retry.'
+        : 'No TizenTube data received within 30 seconds. Recording was not started. Check the launch log and retry.');
+    return !failure;
 }
 
 if (require.main === module) {
-    const [host, dir] = process.argv.slice(2);
-    if (!host || !/^[a-zA-Z0-9.-]+$/.test(host) || !dir) { console.error('Usage: node record-diagnostics.js TV_ADDRESS OUTPUT_DIRECTORY'); process.exitCode = 1; }
-    else record(host, path.resolve(dir)).catch(() => { console.error('Recording stopped: cannot write diagnostics. Check free space and permissions.'); process.exitCode = 1; });
+    const args = parseArguments(process.argv.slice(2));
+    if (!args) { console.error('Usage: node record-diagnostics.js TV_ADDRESS OUTPUT_DIRECTORY [--port PORT]'); process.exitCode = 1; }
+    else record(args.host, path.resolve(args.dir), args.port).then(ok => { if (!ok) process.exitCode = 1; })
+        .catch(() => { console.error('Recording stopped: cannot write diagnostics. Check free space and permissions.'); process.exitCode = 1; });
 }
-module.exports = { sanitize, Writer, snapshot, cleanProfile };
+module.exports = { sanitize, Writer, snapshot, cleanProfile, parseArguments };

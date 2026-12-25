@@ -19,7 +19,7 @@
     "cancel": "Cancel",
     "back": "Back to list",
     "storageError": "Journal could not be saved to TV storage",
-    "reasons": { "dns": "DNS error", "tcp": "TCP error", "tls": "TLS error", "timeout": "Request timeout", "truncated": "Incomplete response", "tls-wait": "Long wait before TLS completion", "response-wait": "Long wait for response headers" }
+    "reasons": { "dns": "DNS error", "tcp": "TCP error", "tls": "TLS error", "quic": "QUIC error", "timeout": "Request timeout", "truncated": "Incomplete response", "tls-wait": "Long wait before TLS completion", "response-wait": "Long wait for response headers" }
   },
   "about": {
     "title": "About",
@@ -30,6 +30,9 @@
   "legacyNetwork": {
     "extendedDiagnostics": "Extended diagnostics",
     "proxyAssets": "Thumbnails & scripts (NaCl)",
+    "quic": "QUIC / HTTP/3",
+    "quicDesc": "Priority uses QUIC v1 + HTTP/3 over UDP/443 with automatic fallback to TCP/TLS. Fallback tries QUIC only when TCP/TLS fails or stalls. Force TLS 1.2 disables QUIC.",
+    "quicModes": { "prefer": "Priority (fallback to TCP/TLS)", "fallback": "Fallback (on TCP/TLS failure)", "off": "Off (TCP/TLS only)" },
     "proxyAssetsDesc": "Auto uses the local 127.0.0.1 proxy only when direct TLS 1.2 fails for a host. Always proxies all supported assets. Reload to apply to loaded scripts.",
     "proxyModes": { "auto": "Auto (only on TLS 1.2 failure)", "on": "Always (via NaCl TLS)", "off": "Off" },
     "proxyState": { "standby": "standby", "off": "off", "unavailable": "unavailable" },

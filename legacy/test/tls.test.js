@@ -9,7 +9,7 @@ const Logger = require('../web/logger');
 function setup(mode = 'auto', options = { extendedDiagnostics: true }) {
     const listeners = {}, sent = [], timers = new Set();
     const diagnosticSetting = Object.prototype.hasOwnProperty.call(options, 'extendedDiagnostics') ? options.extendedDiagnostics : true;
-    const storage = { value: JSON.stringify({ tlsMode: mode, extendedDiagnostics: diagnosticSetting, collectProblemCDNs: options.collectProblemCDNs, autoCdnFallback: options.autoCdnFallback }),
+    const storage = { value: JSON.stringify({ tlsMode: mode, quicMode: options.quicMode, extendedDiagnostics: diagnosticSetting, collectProblemCDNs: options.collectProblemCDNs, autoCdnFallback: options.autoCdnFallback }),
         getItem(key) { return key === 'ytaf-configuration' ? this.value : this.cdnValue || null; },
         setItem(key, value) { if (key === 'ytaf-configuration') this.value = value; else this.cdnValue = value; } };
     let module;
@@ -216,6 +216,11 @@ test('CDN journal works with extended diagnostics off and excludes HTTP and non-
         fail('https://media.googlevideo.com/videoplayback','SSL - The connection indicated an EOF');
         assert.equal(env.transport.summary().cdnProblems,1);
         assert.equal(env.transport.problemCDNs.read()[0].reason,'tls');
+        const media = 'https://other.googlevideo.com/videoplayback';
+        fail(media, 'QUIC stream reset');
+        assert.equal(env.transport.summary().cdnProblems, 1);
+        fail(media, 'QUIC stream reset');
+        assert.equal(env.transport.problemCDNs.read()[0].reason, 'quic');
         assert.equal(env.transport.diagnosticsEnabled(),false);
         assert.ok(env.win.localStorage.cdnValue);
     }finally{env.close();}
@@ -1001,6 +1006,7 @@ test('CDN codes, redirect labels, automatic mn fallback, pinning and manual swit
         await new Promise(resolve => setTimeout(resolve, 10));
         const r2b = reqs().at(-1);
         assert.equal(r2b.host, 'rr2---sn-u15hn5-c5.googlevideo.com');
+        assert.equal(r2b.freshConnection, true);
         assert.match(r2b.path, /fallback_count=1/);
         env.message({ type: 'tls', id: r2b.id, tls: 'TLSv1.3', verified: true, cipher: 'A' });
         env.message({ type: 'headers', id: r2b.id, status: 206, headers: 'Content-Type: video/webm\r\n' });
@@ -1016,6 +1022,7 @@ test('CDN codes, redirect labels, automatic mn fallback, pinning and manual swit
         const url2Reload = 'https://rr1---sn-aj4g55-51.googlevideo.com/videoplayback?ei=new1&fvip=2&mn=sn-aj4g55-51%2Csn-u15hn5-c5&itag=248&mime=video%2Fwebm';
         const xhr2Next = new env.win.XMLHttpRequest(); xhr2Next.open('GET', url2Reload); xhr2Next.send();
         assert.equal(reqs().at(-1).host, 'rr2---sn-u15hn5-c5.googlevideo.com');
+        assert.equal(reqs().at(-1).freshConnection, false, 'Later chunks can reuse the backup connection');
         assert.equal(t.summary().cdnSwitched, true);
         xhr2Next.abort();
 
@@ -1073,5 +1080,112 @@ test('CDN codes, redirect labels, automatic mn fallback, pinning and manual swit
         env.message({ type: 'done', id: r5b.id });
         assert.equal(t.summary().cdnLabel, 'LHR\u2192FRA');
         assert.equal(t.switchServer().action, 'refresh');
+    } finally { env.close(); }
+});
+
+test('QUIC/HTTP3 modes, status labels, proxy stats, and safe retry rules work cleanly', async () => {
+    const defEnv = setup('auto');
+    try {
+        assert.equal(defEnv.transport.summary().quicMode, 'fallback');
+        assert.equal(defEnv.sent.some(m => m.type === 'quic-mode'), false);
+    } finally { defEnv.close(); }
+
+    const env = setup('auto', { quicMode: 'prefer' });
+    try {
+        const reqs = () => env.sent.filter(m => m.type === 'request');
+        assert.equal(env.transport.summary().quicMode, 'prefer');
+        assert.deepEqual({ ...env.sent[0] }, { type: 'quic-mode', quicMode: 'prefer' });
+
+        // QUIC/H3 labels propagate cleanly across API, video, audio, and local proxy without mangling.
+        assert.equal(env.transport.summary().quicAvailable, false);
+        env.message({ type: 'quic-ready', ok: true });
+        assert.equal(env.transport.summary().quicAvailable, true);
+
+        env.transport.setQuicMode('fallback');
+        assert.equal(env.transport.summary().quicMode, 'fallback');
+        assert.deepEqual({ ...env.sent.at(-1) }, { type: 'quic-mode', quicMode: 'fallback' });
+
+        env.transport.setQuicMode('prefer');
+        assert.equal(env.transport.summary().quicMode, 'prefer');
+        assert.deepEqual({ ...env.sent.at(-1) }, { type: 'quic-mode', quicMode: 'prefer' });
+
+        const apiXhr = new env.win.XMLHttpRequest();
+        apiXhr.open('POST', 'https://www.youtube.com/youtubei/v1/player');
+        apiXhr.send('{"videoId":"test"}');
+        const apiReq = reqs().at(-1);
+        assert.equal(apiReq.quicMode, 'prefer');
+        env.message({ type: 'tls', id: apiReq.id, tls: 'QUIC/H3', cipher: 'TLS_AES_128_GCM_SHA256', verified: true, reused: false, handshakeMs: 42 });
+        env.message({ type: 'headers', id: apiReq.id, status: 200, headers: 'content-type: application/json\r\n' });
+        env.message({ type: 'done', id: apiReq.id });
+        assert.equal(env.transport.summary().api, 'QUIC/H3');
+        assert.equal(env.transport.summary().apiCipher, 'TLS_AES_128_GCM_SHA256');
+
+        const vidXhr = new env.win.XMLHttpRequest();
+        vidXhr.open('POST', 'https://rr1---sn-aigzrnse.googlevideo.com/videoplayback?id=qvid1&mime=video%2Fmp4');
+        vidXhr.send(Uint8Array.from([1, 2, 3, 4]));
+        const vidReq = reqs().at(-1);
+        assert.equal(vidReq.quicMode, 'prefer');
+        env.message({ type: 'tls', id: vidReq.id, tls: 'QUIC/H3', cipher: 'TLS_CHACHA20_POLY1305_SHA256', verified: true, reused: true, handshakeMs: 0 });
+        env.message({ type: 'headers', id: vidReq.id, status: 200, headers: 'content-type: video/mp4\r\n' });
+        env.message({ type: 'data', id: vidReq.id, body: Uint8Array.from([5, 6]).buffer });
+        env.message({ type: 'done', id: vidReq.id });
+        assert.equal(env.transport.summary().video, 'QUIC/H3');
+        assert.equal(env.transport.summary().videoCipher, 'TLS_CHACHA20_POLY1305_SHA256');
+
+        env.message({ type: 'proxy-ready', ok: true, port: 45125, secret: '0123456789abcdef' });
+        env.message({ type: 'proxy-stats', completed: 3, errors: 0, tls: 'QUIC/H3' });
+        assert.equal(env.transport.summary().proxyTls, 'QUIC/H3');
+
+        // A pre-header QUIC drop on a read-only POST retries over TCP only for this request.
+        const browse = new env.win.XMLHttpRequest();
+        let browseOk = false;
+        browse.onload = () => { browseOk = true; };
+        browse.open('POST', 'https://www.youtube.com/youtubei/v1/player');
+        browse.send('{}');
+        const br1 = reqs().at(-1);
+        assert.equal(br1.quicMode, 'prefer');
+        env.message({ type: 'tls', id: br1.id, tls: 'QUIC/H3', verified: true });
+        env.message({ type: 'error', id: br1.id, error: 'QUIC stream reset', retryable: false });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        const br2 = reqs().at(-1);
+        assert.notEqual(br2.id, br1.id);
+        assert.equal(br2.quicMode, 'off');
+        assert.equal(br2.freshConnection, true);
+        assert.ok(env.log.read().some(e => e.code === 'tls.quic-fallback' && /QUIC stream reset/.test(e.detail)));
+        env.message({ type: 'headers', id: br2.id, status: 200, headers: '' });
+        env.message({ type: 'done', id: br2.id });
+        assert.equal(browseOk, true);
+
+        const mut = new env.win.XMLHttpRequest();
+        let mutErr = false;
+        mut.onerror = () => { mutErr = true; };
+        mut.open('POST', 'https://www.youtube.com/youtubei/v1/browse/edit_playlist');
+        mut.send('{}');
+        const beforeMut = reqs().length;
+        assert.equal(reqs().at(-1).quicMode, 'prefer');
+        env.message({ type: 'error', id: reqs().at(-1).id, error: 'QUIC stream reset', retryable: false });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        assert.equal(mutErr, true);
+        assert.equal(reqs().length, beforeMut);
+    } finally { env.close(); }
+});
+
+test('Switching QUIC off applies to media still in the queue and preserves in-flight requests', async () => {
+    const env = setup('auto', { quicMode: 'prefer' });
+    try {
+        const reqs = () => env.sent.filter(m => m.type === 'request');
+        for (let i = 0; i < 5; i++)
+            env.transport.request('GET', 'https://media.googlevideo.com/videoplayback', {}, new ArrayBuffer(0), () => {});
+        assert.equal(reqs().length, 4);
+        const first = reqs()[0];
+        env.message({ type: 'quic-fallback', id: first.id, proxy: false, reason: 'QUIC handshake timeout' });
+        assert.ok(env.log.read().some(e => e.code === 'tls.quic-fallback' && /handshake timeout/.test(e.detail)));
+        env.transport.setQuicMode('off');
+        assert.deepEqual({ ...env.sent.at(-1) }, { type: 'quic-mode', quicMode: 'off' });
+        env.message({ type: 'done', id: first.id });
+        await new Promise(resolve => setTimeout(resolve, 10));
+        assert.equal(reqs().length, 5);
+        assert.equal(reqs()[4].quicMode, 'off');
+        assert.equal(env.sent.some(m => m.type === 'abort'), false);
     } finally { env.close(); }
 });

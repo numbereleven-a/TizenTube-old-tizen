@@ -98,6 +98,20 @@ export default function modernUI(update, parameters) {
                     key: 'tlsMode', value: mode
                 })),
                 {
+                    name: t('legacyNetwork.quic'),
+                    subtitle: t('legacyNetwork.quicModes.' + configRead('quicMode')),
+                    value: null,
+                    menuId: 'tt-quic-mode',
+                    menuHeader: {
+                        title: t('legacyNetwork.quic'),
+                        subtitle: t('legacyNetwork.quicDesc')
+                    },
+                    options: ['fallback', 'prefer', 'off'].map(mode => ({
+                        name: t('legacyNetwork.quicModes.' + mode),
+                        key: 'quicMode', value: mode
+                    }))
+                },
+                {
                     name: t('legacyNetwork.proxyAssets'),
                     subtitle: t('legacyNetwork.proxyModes.' + configRead('proxyDomAssets')),
                     value: null,
