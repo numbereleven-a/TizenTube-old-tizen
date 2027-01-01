@@ -13,7 +13,12 @@ function setup(mode = 'auto', options = { extendedDiagnostics: true }) {
         getItem(key) { return key === 'ytaf-configuration' ? this.value : this.cdnValue || null; },
         setItem(key, value) { if (key === 'ytaf-configuration') this.value = value; else this.cdnValue = value; } };
     let module;
-    const container = { addEventListener(type, callback) { listeners[type] = callback; }, appendChild(embed) { module = embed; }, removeChild() {} };
+    const container = {
+        addEventListener(type, callback) { listeners[type] = callback; },
+        appendChild(embed) { module = embed; },
+        removeChild() {},
+        getAttribute(name) { return name === 'data-native-youtube-assets' && options.nativeYouTubeAssets ? 'true' : null; }
+    };
     const win = { LegacyCDNJournal: require('../web/cdn-journal'), ArrayBuffer, Uint8Array: options.Uint8Array || Uint8Array, navigator: { userAgent: 'Synthetic test' },
         localStorage: storage, addEventListener(type, fn) { if (options.windowListeners) options.windowListeners[type] = fn; },
         document: { createElement(type) {
@@ -754,6 +759,34 @@ test('Auto probes skip non-images and retry when the image body stalls after hea
         env.message({ type: 'proxy-ready', ok: true, port: 45124, secret: 'abcdef0123456789' });
         images[1].onerror();
         assert.equal(env.transport.summary().active, 0);
+    } finally { env.close(); }
+});
+
+test('Native YouTube startup loads scripts and thumbnails immediately and respects Off', () => {
+    const env = setup('auto', { nativeYouTubeAssets: true });
+    try {
+        const ready = { type: 'proxy-ready', ok: true, port: 45123, secret: '0123456789abcdef' };
+        const base = 'http://127.0.0.1:45123/0123456789abcdef/https/';
+        const html = '<script src="/s/_/kabuki/base.js"></script>';
+        const image = 'https://i.ytimg.com/vi/test/default.jpg?size=120';
+        const proxiedImage = base + 'i.ytimg.com/vi/test/default.jpg?size=120';
+        assert.equal(env.transport.rewriteHtml(html), html);
+        env.message(ready);
+        assert.equal(env.transport.rewriteHtml(html), '<script src="' + base + 'www.youtube.com/s/_/kabuki/base.js"></script>');
+        assert.equal(env.transport.proxyUrl(image), proxiedImage);
+        assert.equal(env.transport.proxyUrl('https://www.gstatic.com/icon.png'), 'https://www.gstatic.com/icon.png');
+        env.transport.setAssetProxy('on');
+        env.transport.setAssetProxy('auto');
+        assert.equal(env.transport.proxyUrl(image), proxiedImage);
+        assert.equal(env.transport.proxyUrl('/s/player/test/base.js'), base + 'www.youtube.com/s/player/test/base.js');
+        env.transport.setAssetProxy('off');
+        env.message(ready);
+        assert.equal(env.transport.rewriteHtml(html), html);
+        assert.equal(env.transport.proxyUrl(image), image);
+        env.transport.setAssetProxy('auto');
+        assert.equal(env.transport.proxyUrl(image), image);
+        env.message(ready);
+        assert.equal(env.transport.proxyUrl(image), proxiedImage);
     } finally { env.close(); }
 });
 

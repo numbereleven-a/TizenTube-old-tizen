@@ -1,4 +1,5 @@
 #include "quic_transport.h"
+#include "youtube_server_name.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1530,7 +1531,7 @@ struct QuicEngine::Impl {
         // picoquic_create_client_cnx already calls picoquic_start_client_cnx internally.
         conn->cnx = picoquic_create_client_cnx(
             quic_, reinterpret_cast<struct sockaddr*>(&conn->peer_sa), now_us,
-            0x00000001, conn->host.c_str(), "h3",
+            0x00000001, YouTubeServerName(conn->host).c_str(), "h3",
             &Impl::StaticStreamCallback, conn);
         if (!conn->cnx) {
             host_->OnQuicHostFailed(conn->key, "create-cnx-failed");

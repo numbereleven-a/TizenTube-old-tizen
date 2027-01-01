@@ -99,7 +99,7 @@ if (-not $SkipLibraries) {
         'dualq_aqm.c','ech.c','error_names.c','fastcc.c','frames.c','frame_names.c',
         'intformat.c','logger.c','logwriter.c','loss_recovery.c','newreno.c',
         'pacing.c','packet.c','packet_names.c','paths.c','performance_log.c',
-        'picohash.c','picoquic_lb.c','picoquic_mbedtls.c','picosplay.c',
+        'picohash.c','picoquic_lb.c','picoquic_mbedtls.c','picorbtree.c','picosplay.c',
         'port_blocking.c','prague.c','qmux.c','quicctx.c',
         'register_all_cc_algorithms.c','sacks.c','scone.c','sender.c',
         'sim_link.c','siphash.c','spinbit.c','streams.c','ticket_store.c',

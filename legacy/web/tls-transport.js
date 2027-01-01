@@ -299,6 +299,12 @@
             notifyPromote(group);
             return true;
         }
+        function promoteYouTubeAssets() {
+            // The system browser cannot apply the native TLS policy on first load.
+            if (proxyMode !== 'auto' || !proxy.base || container.getAttribute('data-native-youtube-assets') !== 'true') return;
+            promoteGroup('youtube_s', 'native-startup');
+            promoteGroup('ytimg', 'native-startup');
+        }
         function createProbeImage() {
             if (root.Image && (typeof root.Image === 'function' || typeof root.Image === 'object')) {
                 try { return new root.Image(); } catch (_) {}
@@ -674,6 +680,7 @@
                     proxy.base = 'http://127.0.0.1:' + m.port + '/' + m.secret + '/https/';
                     postNative({ type: 'proxy-mode', mode: mode });
                     log.record('tls.proxy', 'ready; port=' + m.port + '; mode=' + proxyMode);
+                    promoteYouTubeAssets();
                     if (proxyMode === 'on') notifyPromote('all');
                 } else {
                     proxy.port = 0; proxy.secret = ''; proxy.base = '';
@@ -961,6 +968,7 @@
                 } else {
                     if (!proxy.port) postNative({ type: 'proxy-enable', enabled: true, mode: mode });
                     else postNative({ type: 'proxy-mode', mode: mode });
+                    promoteYouTubeAssets();
                 }
                 notifyPromote('all');
                 notify(); log.record('tls.proxy-setting', proxyMode);

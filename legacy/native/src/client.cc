@@ -29,6 +29,7 @@
 #include "ca_roots.h"
 #include "local_proxy.h"
 #include "quic_transport.h"
+#include "youtube_server_name.h"
 
 extern "C" mbedtls_ms_time_t mbedtls_ms_time(void) {
     return static_cast<mbedtls_ms_time_t>(pp::Module::Get()->core()->GetTimeTicks() * 1000);
@@ -895,7 +896,7 @@ void Request::Connected(int32_t code) {
     SetPhase(TlsPhase);
     handshake_started_ = pp::Module::Get()->core()->GetTimeTicks();
     int r = mbedtls_ssl_setup(&ssl_, owner_->config(mode_));
-    if (!r) r = mbedtls_ssl_set_hostname(&ssl_, host_.c_str());
+    if (!r) r = mbedtls_ssl_set_hostname(&ssl_, YouTubeServerName(host_).c_str());
     if (r) { FailTls(r); return; }
     r = owner_->Resume(key(), &ssl_);
     if (r) { FailTls(r); return; }
