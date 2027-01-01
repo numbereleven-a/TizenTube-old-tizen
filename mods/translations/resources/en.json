@@ -38,6 +38,8 @@
     "proxyState": { "standby": "standby", "off": "off", "unavailable": "unavailable" },
     "autoCdnFallback": "Backup YouTube CDN",
     "autoCdnFallbackDesc": "Automatically switch on server failure",
+    "autoPlaybackRecovery": "Automatic playback recovery",
+    "autoPlaybackRecoveryDesc": "Switch servers after 8 s of buffering. Retry playback 10 s later if still stalled.",
     "title": "TLS connection",
     "status": "API (NaCl): {{api}} · Video (NaCl): {{video}} · Proxy (NaCl): {{proxy}}",
     "scope": "Applies to new NaCl HTTPS requests. Restart playback to replace existing connections. Does not affect the built-in TV browser.",

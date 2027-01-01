@@ -1,6 +1,7 @@
 import { configWrite, configRead } from './config.js';
 import { cdnAction } from './ui/cdnUI.js';
 import { enablePip } from './features/pictureInPicture.js';
+import { installPlaybackRecovery } from './features/playbackRecovery.js';
 import modernUI, { optionShow, aboutShow } from './ui/settings.js';
 import { speedSettings } from './ui/speedUI.js';
 import { showToast, buttonItem, showModal, QrCodeRenderer, overlayPanelItemListRenderer, overlayMessageRenderer } from './ui/ytUI.js';
@@ -29,9 +30,13 @@ export function findFunction(funcName) {
     }
 }
 
-// Patch resolveCommand to be able to change TizenTube settings
+let cancelPlaybackRecovery;
 
+// Patch resolveCommand to be able to change TizenTube settings
 export function patchResolveCommand() {
+    if (window.__legacyDirect && parent.__legacyTLS?.switchServer && !cancelPlaybackRecovery) {
+        cancelPlaybackRecovery = installPlaybackRecovery(switchCdnServer);
+    }
     for (const key in window._yttv) {
         if (window._yttv[key] && window._yttv[key].instance && window._yttv[key].instance.resolveCommand) {
 
@@ -252,6 +257,7 @@ function customAction(action, parameters) {
             speedSettings();
             break;
         case 'TT_SWITCH_SERVER':
+            cancelPlaybackRecovery?.();
             switchCdnServer();
             break;
         case 'UPDATE_REMIND_LATER':
@@ -503,26 +509,26 @@ function reloadCurrentVideo(videoId, startTime, wasPaused, isLive) {
     return started;
 }
 
-function switchCdnServer() {
+function switchCdnServer(stall) {
     if (!window.__legacyDirect || typeof parent === 'undefined' || !parent || !parent.__legacyTLS ||
         typeof parent.__legacyTLS.switchServer !== 'function') return;
     const video = document.querySelector('video');
     const html5Player = document.querySelector('.html5-video-player');
     const videoData = html5Player?.getVideoData?.();
     const videoId = videoData?.video_id;
+    if (stall) {
+        const loadedId = findPlayerService()?.loadedPlaybackConfig?.watchEndpoint?.videoId;
+        if (videoId !== stall.videoId || (loadedId && loadedId !== videoId)) return;
+    }
     const isLive = !!(videoData?.isLive || (video && video.duration === Infinity));
-    const rawTime = html5Player && typeof html5Player.getCurrentTime === 'function'
-        ? html5Player.getCurrentTime()
-        : (video ? video.currentTime : 0);
+    const rawTime = stall?.position ?? html5Player?.getCurrentTime?.() ?? video?.currentTime;
     const currentTime = Number.isFinite(rawTime) && rawTime > 0 ? Math.floor(rawTime) : 0;
     const playerState = html5Player && typeof html5Player.getPlayerState === 'function' ? html5Player.getPlayerState() : null;
     const wasPaused = playerState !== null ? playerState === 2 : !!(video && video.paused && video.readyState >= 2);
-    const result = parent.__legacyTLS.switchServer();
-    if (result && result.action === 'backup') {
-        showToast(t('player.switchServer.button'), t('player.switchServer.switchingBackup'));
-        if (!result.switchedInFlight) reloadCurrentVideo(videoId, currentTime, wasPaused, isLive);
-    } else {
-        showToast(t('player.switchServer.button'), t('player.switchServer.requestingOther'));
-        reloadCurrentVideo(videoId, currentTime, wasPaused, isLive);
-    }
+    const mode = !stall ? 'manual' : stall.attempt === 1 ? 'recovery' : 'refresh';
+    const result = parent.__legacyTLS.switchServer(mode);
+    const backup = result?.action === 'backup';
+    const reloaded = (!backup || !result.switchedInFlight) && reloadCurrentVideo(videoId, currentTime, wasPaused, isLive);
+    showToast(t('player.switchServer.button'), t(backup ? 'player.switchServer.switchingBackup' : 'player.switchServer.requestingOther'));
+    return { action: backup ? 'backup' : 'refresh', reloaded };
 }

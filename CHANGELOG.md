@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Playback
+
+- Added **TLS connection → Automatic playback recovery**, enabled by default. After 8 seconds of buffering without playback progress, the player tries the backup CDN or reloads the stream at the saved position. If the same video is still stalled 10 seconds later, it requests a fresh stream once. A manual server switch cancels pending recovery.
+
 ## v2.6.0
 
 ### QUIC / HTTP/3 Transport

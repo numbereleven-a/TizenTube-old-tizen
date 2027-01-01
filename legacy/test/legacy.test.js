@@ -262,6 +262,7 @@ test('Playback settings include Switch server with CDN subtitle and preserve pos
     const source = fs.readFileSync(path.resolve(__dirname, '../../mods/resolveCommand.js'), 'utf8')
         .replace(/^import[^\n]*\n/gm, '').replace(/^export default /gm, '').replace(/^export /gm, '');
     const toasts = [], loadedConfigs = [];
+    let cancelled = 0;
     let switchResult = { action: 'backup', switchedInFlight: 1 }, pauseCount = 0;
     const videoListeners = {};
     const video = {
@@ -298,6 +299,7 @@ test('Playback settings include Switch server with CDN subtitle and preserve pos
     let now = 1000;
     vm.runInNewContext(source + '\npatchResolveCommand();', {
         window, parent, setTimeout, clearTimeout, Date: { now: () => now },
+        installPlaybackRecovery: () => () => { cancelled++; },
         document: {
             querySelector: sel => sel === 'video' ? video : sel === '.html5-video-player' ? html5Player : null,
             addEventListener() {}, removeEventListener() {}
@@ -329,6 +331,7 @@ test('Playback settings include Switch server with CDN subtitle and preserve pos
     assert.equal(loadedConfigs[0].watchEndpoint.playlistId, 'PL1');
     assert.equal(loadedConfigs[0].watchEndpoint.startTimeSeconds, 77);
     assert.deepEqual(toasts.at(-1), ['player.switchServer.button', 'player.switchServer.requestingOther']);
+    assert.equal(cancelled, 2, 'Each manual switch takes precedence over automatic recovery');
     now += 300;
     videoListeners.playing();
     assert.equal(pauseCount, 1);
