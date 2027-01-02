@@ -38,6 +38,8 @@
     "proxyState": { "standby": "ожидание", "off": "выкл", "unavailable": "недоступен" },
     "autoCdnFallback": "Запасной CDN YouTube",
     "autoCdnFallbackDesc": "Автоматически переключаться при сбое сервера",
+    "autoPlaybackRecovery": "Автовосстановление видео",
+    "autoPlaybackRecoveryDesc": "После 8 с буферизации сменить сервер и повторить при зависании",
     "title": "Соединение TLS",
     "status": "API (NaCl): {{api}} · Видео (NaCl): {{video}} · Прокси (NaCl): {{proxy}}",
     "scope": "Для новых HTTPS-запросов NaCl. Перезапустите видео для смены соединений. Не влияет на встроенный браузер ТВ.",

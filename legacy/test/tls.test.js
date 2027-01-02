@@ -957,6 +957,34 @@ test('Read-only YouTube GET/browse retries TCP read -2 before headers while muta
     } finally { env.close(); }
 });
 
+test('Playback recovery redirects new requests, leaves partial data alone and releases the backup on refresh', () => {
+    const env = setup();
+    const url = 'https://rr4---sn-aj4g55-51.googlevideo.com/videoplayback?id=sample&fvip=2&mn=sn-aj4g55-51%2Csn-u15hn5-c5&itag=248';
+    const request = () => {
+        const xhr = new env.win.XMLHttpRequest();
+        xhr.open('GET', url);
+        xhr.send();
+        return env.sent.filter(message => message.type === 'request').at(-1);
+    };
+    try {
+        const chunk = request();
+        env.message({ type: 'tls', id: chunk.id, tls: 'TLSv1.3', verified: true, cipher: 'A' });
+        env.message({ type: 'headers', id: chunk.id, status: 206, headers: 'Content-Type: video/webm\r\n' });
+        env.message({ type: 'data', id: chunk.id, body: new Uint8Array(1024).buffer });
+        const backup = env.transport.switchServer('recovery');
+        assert.equal(backup.action, 'backup');
+        assert.equal(backup.switchedInFlight, 0);
+        assert.equal(env.sent.some(m => m.type === 'abort' && m.id === chunk.id), false);
+        assert.equal(request().host, 'rr2---sn-u15hn5-c5.googlevideo.com');
+        assert.equal(env.transport.switchServer('refresh').action, 'refresh');
+        assert.equal(request().host, chunk.host);
+        assert.equal(env.transport.switchServer('refresh').action, 'refresh', 'Retry always requests a fresh stream');
+        env.transport.setAutoCdnFallback(false);
+        assert.equal(env.transport.switchServer('recovery').action, 'refresh');
+        assert.equal(env.transport.switchServer().action, 'backup', 'Manual switching remains available');
+    } finally { env.close(); }
+});
+
 test('CDN codes, redirect labels, automatic mn fallback, pinning and manual switchServer work cleanly', async () => {
     let stallCallback = null;
     const env = setup('auto', { extendedDiagnostics: false, cdnStallDeadline: fn => { stallCallback = fn; } });

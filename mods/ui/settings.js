@@ -129,6 +129,11 @@ export default function modernUI(update, parameters) {
                     name: t('legacyNetwork.autoCdnFallback'),
                     subtitle: t('legacyNetwork.autoCdnFallbackDesc'),
                     value: 'autoCdnFallback'
+                },
+                {
+                    name: t('legacyNetwork.autoPlaybackRecovery'),
+                    subtitle: t('legacyNetwork.autoPlaybackRecoveryDesc'),
+                    value: 'autoPlaybackRecovery'
                 }
             ]
         } : null,

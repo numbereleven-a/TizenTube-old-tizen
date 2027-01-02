@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.6.1
+
+### Playback
+
+- Added **TLS connection -> Automatic playback recovery** (enabled by default; based on #7 by @mikhaillazukov): automatically switches to the backup CDN or reloads the stream at the saved position (or live edge for live streams) after 8 seconds of stalled buffering, and performs a single fresh-stream retry if playback remains stalled (10 s for in-flight switches, 18 s after a full player reload).
+- Adapted stall detection for Tizen 2.4 WebKit MSE behavior (tracks YouTube player `BUFFERING` state even when `video.readyState` remains 3–4 without firing `waiting`/`stalled`, and re-arms recovery after seeks via `timeupdate`).
+
 ## v2.6.0
 
 ### QUIC / HTTP/3 Transport

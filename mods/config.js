@@ -19,6 +19,7 @@ const defaultConfig = {
   quicMode: 'fallback',
   proxyDomAssets: 'auto',
   autoCdnFallback: true,
+  autoPlaybackRecovery: true,
   extendedDiagnostics: false,
   collectProblemCDNs: false,
   showCDNCount: true,

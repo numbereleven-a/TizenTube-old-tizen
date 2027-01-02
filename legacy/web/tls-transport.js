@@ -884,18 +884,19 @@
                 if (!autoCdnFallback) clearAutoPins();
                 notify(); log.record('cdn.auto-fallback', autoCdnFallback ? 'on' : 'off');
             },
-            switchServer: function () {
+            switchServer: function (intent) {
+                var manual = intent !== 'recovery' && intent !== 'refresh';
                 var activeHost = cdn.video.host || currentMedia.host;
                 var backupHost = currentMedia.backupHost;
                 var activeCode = cdnCode(activeHost), backupCode = cdnCode(backupHost);
-                if (backupHost && !currentMedia.switched && currentMedia.host &&
+                if (intent !== 'refresh' && (manual || autoCdnFallback) && backupHost && !currentMedia.switched && currentMedia.host &&
                     snNode(backupHost) !== snNode(currentMedia.host) &&
                     (!activeHost || (snNode(backupHost) !== snNode(activeHost) && (!activeCode || activeCode !== backupCode)))) {
                     var fromHost = currentMedia.host, fromKey = snNode(fromHost), activeKey = snNode(activeHost), switchedInFlight = 0;
-                    pinHost(fromHost, backupHost, true);
+                    pinHost(fromHost, backupHost, manual);
                     if (currentMedia.pinnedKeys.indexOf(fromKey) < 0) currentMedia.pinnedKeys.push(fromKey);
                     if (activeKey && activeKey !== fromKey && activeKey !== snNode(backupHost)) {
-                        pinHost(activeHost, backupHost, true);
+                        pinHost(activeHost, backupHost, manual);
                         if (currentMedia.pinnedKeys.indexOf(activeKey) < 0) currentMedia.pinnedKeys.push(activeKey);
                     }
                     currentMedia.switched = true;
@@ -905,7 +906,7 @@
                         if (!req || req.status || req.received || req.hostFallbackTried || req.originalPathname !== '/videoplayback') return;
                         if (snNode(req.originalHost) !== fromKey && req.mediaKey !== currentMedia.mediaKey) return;
                         if (req.active) {
-                            if (tryRequestHostFallback(req, 'manual', true)) switchedInFlight++;
+                            if (tryRequestHostFallback(req, manual ? 'manual' : 'recovery', true)) switchedInFlight++;
                         } else {
                             var nextUrl = fallbackUrlForRequest(req);
                             if (nextUrl) {
@@ -922,7 +923,7 @@
                     });
                     if (!switchedInFlight) {
                         var fromTag = cdnCode(activeHost || fromHost), toTag = cdnCode(backupHost);
-                        log.record('cdn.switch', 'reason=manual-backup' + (fromTag || toTag ? '; cdn=' + (fromTag || '?').toLowerCase() + '>' + (toTag || '?').toLowerCase() : ''));
+                        log.record('cdn.switch', 'reason=' + (manual ? 'manual-backup' : 'recovery-backup') + (fromTag || toTag ? '; cdn=' + (fromTag || '?').toLowerCase() + '>' + (toTag || '?').toLowerCase() : ''));
                     }
                     notify();
                     return { action: 'backup', switchedInFlight: switchedInFlight, targetCdn: cdnCode(backupHost) };
@@ -935,7 +936,7 @@
                 currentMedia.switched = false;
                 cdn = { video: { host: '', baseHost: '' }, audio: { host: '', baseHost: '' } };
                 media = { video: 'unknown', audio: 'unknown' }; last.video = 'unknown'; ciphers.video = ciphers.audio = 'unknown';
-                log.record('cdn.switch', 'reason=manual-refresh');
+                log.record('cdn.switch', 'reason=' + (manual ? 'manual-refresh' : 'recovery-refresh'));
                 notify();
                 return { action: 'refresh', switchedInFlight: 0, targetCdn: '' };
             },
